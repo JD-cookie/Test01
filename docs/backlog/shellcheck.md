@@ -28,7 +28,7 @@ What doesn't change: what the scripts do, and their tests. A fix that changes be
 ## Concepts
 
 - **Finding:** one ShellCheck report: file, line, column, severity (`error`, `warning`, `info`, or `style`), code, and message.
-- **Disable comment:** `# shellcheck disable=SC2016 # <reason>` on the line before the one it covers. ShellCheck reads the code, and the rest is a comment for people. This repo's rule: every disable names one code and gives its reason, and none covers a whole file.
+- **Disable comment:** `# shellcheck disable=SC2016 # <reason>` on the line before the command it covers. Placed right after the `#!` line, before the first command, ShellCheck applies it to the whole file, so a disable never goes there. ShellCheck reads the code, and the rest is a comment for people. This repo's rule: every disable names one code and gives its reason, and none covers a whole file.
 - **Shell directive:** `# shellcheck shell=sh` near a file's top tells ShellCheck which shell runs a file that has no `#!` line, as the husky hooks don't.
 
 ## Processing
@@ -87,6 +87,8 @@ The PR's description lists the findings by code, with the count fixed and disabl
 - **Known gaps:**
   - actionlint runs ShellCheck on workflows' `run:` steps when it finds it on `PATH`. The repo's documented actionlint command runs in a container without ShellCheck, so those steps stay unchecked.
   - Shell inside Markdown and the runner's prompts isn't checked.
+  - Git runs the hook in the working tree, not the staged one: a commit that stages a changed `.husky/pre-commit` while the working tree's copy is deleted or different runs the working tree's. CI's `lint:shell` still checks the committed hooks.
+  - When the runner stops for help after 3 failed tries, the draft shows the last try's output; a ShellCheck version message from an earlier try is in the run's log (part 1's run folder), not in the draft, if a later try failed earlier, on uncommitted changes.
 
 ## Tasks for the user
 
@@ -108,7 +110,7 @@ The PR's description lists the findings by code, with the count fixed and disabl
 
 1. **Today's code is clean:** on the PR's branch, `npm run lint:shell` exits 0, locally and in CI: the `scripts` job's log shows the ShellCheck 0.11.0 download checked, and `lint:shell` with no findings.
 2. **A finding fails:** in `scripts/test/lint-shell.test.sh`, a scratch tree with `scripts/x.sh` holding the two lines `#!/bin/sh` and `cp $1 /tmp` makes `lint-shell.sh` exit 1 and print a line ending `[SC2086]`. The same with a scratch `.husky/pre-commit` holding `# shellcheck shell=sh` and `cp $1 /tmp`. A scratch tree with only clean files exits 0. These cases need the real ShellCheck 0.11.0, and print `skip N` without it, as the `bwrap` cases do; CI has it, so they run there.
-3. **A disable works, per line:** in that `scripts/x.sh`, the line `# shellcheck disable=SC2086 # reason` before `cp $1 /tmp` makes it exit 0.
+3. **A disable covers one command:** a scratch `scripts/y.sh` holding `#!/bin/sh`, `echo start`, `# shellcheck disable=SC2086 # reason`, `cp $1 /tmp`, and `cp $2 /tmp`, in that order, exits 1 with exactly one `[SC2086]` line, for line 5 (`cp $2`), and none for line 4.
 4. **Local settings can't hide a finding, or break the version probe:** with `SHELLCHECK_OPTS=--not-an-option`, `--version-only` still exits 0. With `SHELLCHECK_OPTS=--exclude=SC2086` in the environment, and a `.shellcheckrc` with `disable=SC2086` in the scratch tree, the check 2 tree still exits 1 with `[SC2086]`.
 5. **The version:** with a `shellcheck` stub first on `PATH` that prints `version: 0.9.0`, it exits 10 with the message, in both modes, and the stub is called only with `--version`. With no `shellcheck` on `PATH`, the same with "found none". The test gets a `PATH` without ShellCheck from a scratch bin folder of links to each command the script needs (`sh`, `find`, `env`, and the like), and nothing else.
 6. **`.husky/_` is skipped:** a scratch `.husky/_/h` with a finding doesn't fail it.
@@ -164,6 +166,12 @@ Refined 2026-11-26 by Claude Code (claude-opus-5-5), while the user was away: th
   - Restatements: both match.
   - Codex 1, 2, 4 and opencode 1 (blocking): round 2's build-time version check had gaps of its own: `main` can move between the check and the claim's fetch (`scripts/ticket.sh:287`), it ran before the clone's cleanup (`scripts/agent-run.sh:618`), and the runner's test seed has no `scripts/lint-shell.sh` (`scripts/test/agent-run.test.sh:94-99`). Done: the build-time check is dropped, and round 2's Codex 2 is answered instead: a mismatch right after a pin change makes the checks fail with `lint-shell`'s version message, and the stop for help carries it.
   - Codex 3 (blocking): `scripts/ticket.sh list` doesn't say who holds a claim (`scripts/ticket.sh:198`). Done: fixed, the user's task checks the claim commit's `Claimed-By:` trailer (`scripts/ticket.sh:336`).
+  - Dropped: 0.
+- **Review round 4:** Codex (gpt-6.2-sol) and opencode (ollama-cloud/glm-5.3), blocking findings only.
+  - opencode: no findings, with a list of everything it checked.
+  - Codex 1 (blocking, needs a run): the working tree's hook runs, not the staged one. Done: answered, a known gap; CI checks the committed hooks.
+  - Codex 2 (blocking): a later try's uncommitted-changes failure can replace the version message in the draft. Evidence: `scripts/agent-run.sh:380`, `:678`. Done: answered, a known gap: the run's log keeps every try.
+  - Codex 3 (blocking, needs a run): check 3's disable sat right after `#!`, where ShellCheck applies it to the whole file. Done: fixed, the placement rule, and a fixture with two findings, one disabled.
   - Dropped: 0.
 
 ## Decisions made for this ticket
