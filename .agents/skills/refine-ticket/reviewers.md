@@ -59,3 +59,5 @@ One row per reviewer per round. **Kept** findings were fixed in the doc or turne
 | 2026-11-26 | Agent reviews of a PR on our subscriptions | 4 | opencode | ollama-cloud/glm-5.3 | 2 | 0 | 0 |
 | 2026-11-27 | Agent reviews of a PR on our subscriptions | 5 | Codex | gpt-6.2-sol | 5 | 0 | 0 |
 | 2026-11-27 | Agent reviews of a PR on our subscriptions | 5 | opencode | ollama-cloud/glm-5.3 | 0 | 0 | 0 |
+| 2026-11-26 | Check the shell scripts with ShellCheck | 1 | Codex | gpt-6.2-sol | 9 | 1 | 0 |
+| 2026-11-26 | Check the shell scripts with ShellCheck | 1 | opencode | ollama-cloud/glm-5.3 | 9 | 1 | 0 |
