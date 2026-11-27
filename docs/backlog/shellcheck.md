@@ -2,7 +2,7 @@
 
 Status: **designed**. When the user marks it `ready`, it gets a number and this doc is renamed `NNNN-shellcheck.md`. In the PR that builds it, it moves to `docs/tickets/` (ticket 0006's layout).
 
-Part 1 of the split of "Free static checks in CI and pre-commit" (see [the research](review-tools-research.md)), proposed 2026-11-26 and waiting for the user's OK (see "Readiness review"). The other parts, each its own row: zizmor on the workflows, gitleaks on commits, and lychee on the docs' links. None blocks another.
+Part 1 of the split of "Free static checks in CI and pre-commit" (see [the research](review-tools-research.md)), proposed 2026-11-26 and approved by the user 2026-11-27. The other parts, each its own row: zizmor on the workflows, gitleaks on commits, and lychee on the docs' links. None blocks another.
 
 ## Summary
 
@@ -124,12 +124,12 @@ The PR's description lists the findings by code, with the count fixed and disabl
 
 ## Readiness review
 
-Refined 2026-11-26 by Claude Code (claude-opus-5-5), while the user was away: the split and the decisions below wait for the user.
+Refined 2026-11-26 by Claude Code (claude-opus-5-5), while the user was away. The user approved the split and answered Q1 to Q5 on 2026-11-27 (see the decisions).
 
 - **Goal, restated:** catch shell mistakes in the repo's scripts and hooks with a free linter, before a commit and in CI, instead of by a reviewer; the scripts' behavior stays the same.
 - **Is it needed:** not built: no `shellcheck` call in the repo, CI, or hooks (`grep -rn shellcheck`: only the two disable comments in `scripts/agent-run.sh`). No overlap with another row. Not dropped before (the backlog's history).
-- **Split:** "Free static checks in CI and pre-commit" fails "Fits one PR" (item 4): four tools, each with its own install, version, findings on today's code, and places to run, whose checks could each ship alone. Proposed: one row per tool, none blocking another, ShellCheck first. Waiting for the user's OK.
-- **Definition of Ready:** 1 pass. 2 pass. 3 pass (out-of-scope list). 4 pass, if today's findings are few (Q5). 5 pass after round 1. 6 pass (one task, with its check). 7 pass after round 1 (checks 1 to 9, the hook's by hand). 8 pass (rules 3 and 5). 9 pass. 10 fails until Q1 to Q5 are answered.
+- **Split:** "Free static checks in CI and pre-commit" fails "Fits one PR" (item 4): four tools, each with its own install, version, findings on today's code, and places to run, whose checks could each ship alone. Proposed: one row per tool, none blocking another, ShellCheck first. Approved by the user, 2026-11-27.
+- **Definition of Ready:** 1 pass. 2 pass. 3 pass (out-of-scope list). 4 pass, if today's findings are few (Q5). 5 pass after round 1. 6 pass (one task, with its check). 7 pass after round 1 (checks 1 to 9, the hook's by hand). 8 pass (rules 3 and 5). 9 pass. 10 pass: Q1 to Q5 answered on 2026-11-27.
 - **Questions for the user** (recommended answers; "yes" accepts):
   - Q1, the split above → yes.
   - Q2, how ShellCheck is installed → apt on the dev machine (0.11.0 on Ubuntu 26.04), held at that version; the 0.11.0 release, checked by SHA-256, in CI; `lint-shell.sh` refuses another version.
@@ -182,4 +182,8 @@ Refined 2026-11-26 by Claude Code (claude-opus-5-5), while the user was away: th
 
 ## Decisions made for this ticket
 
-None yet: Q1 to Q5 wait for the user.
+- **The split** (Q1, 2026-11-27): one row per tool, ShellCheck first; zizmor, gitleaks, and lychee are rows of their own, none blocking another.
+- **apt, held at 0.11.0** (Q2, 2026-11-27): `sudo apt install shellcheck && sudo apt-mark hold shellcheck` on the dev machine; CI downloads the same release and checks its SHA-256; `lint-shell.sh` refuses any other version.
+- **Every severity counts** (Q3, 2026-11-27), `style` included.
+- **Today's findings are fixed, or disabled on their line with the reason** (Q4, 2026-11-27); never a file-wide or repo-wide disable.
+- **ShellCheck is installed before the ticket is marked ready** (Q5, 2026-11-27), so today's findings can be counted first. The user runs the two commands; the count goes under "Today's findings".
