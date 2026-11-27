@@ -88,7 +88,7 @@ The PR's description lists the findings by code, with the count fixed and disabl
   - actionlint runs ShellCheck on workflows' `run:` steps when it finds it on `PATH`. The repo's documented actionlint command runs in a container without ShellCheck, so those steps stay unchecked.
   - Shell inside Markdown and the runner's prompts isn't checked.
   - Git runs the hook in the working tree, not the staged one: a commit that stages a changed `.husky/pre-commit` while the working tree's copy is deleted or different runs the working tree's. CI's `lint:shell` still checks the committed hooks.
-  - When the runner stops for help after 3 failed tries, the draft shows the last try's output; a ShellCheck version message from an earlier try is in the run's log (part 1's run folder), not in the draft, if a later try failed earlier, on uncommitted changes.
+  - When the runner stops for help after 3 failed tries, the draft shows the last try's output; a ShellCheck version message from an earlier try is lost if a later try failed before its checks ran (on uncommitted changes): each try's check output replaces the last in the run folder's `failed.out` (`scripts/agent-run.sh:654`). The setup check, which every run makes first, still reports a wrong version on the machine.
 
 ## Tasks for the user
 
@@ -104,7 +104,7 @@ The PR's description lists the findings by code, with the count fixed and disabl
 - `.github/workflows/ci.yml`: the two steps in the `scripts` job.
 - `scripts/agent-run.sh`: the `shellcheck` line in `check`. `scripts/test/agent-run.test.sh`: a `shellcheck` stub that prints `version: 0.11.0`, beside the other stubs, so its cases pass on a machine without ShellCheck, and check 7.
 - The shell files themselves: the fixes and disable comments for today's findings.
-- `docs/devops.md`, `docs/features/0007-agent-runner.md`: as in "The project's rules". `README.md`: the hook's description ("The checks run automatically") and ShellCheck in its setup. `AGENTS.md`: "Verify", whose `npm run check` comment then lists ShellCheck and the scripts' tests.
+- `docs/devops.md`, `docs/features/0007-agent-runner.md`: as in "The project's rules". `docs/backlog/agent-timer.md` (part 3's design, not built): its `install` copies `scripts/lint-shell.sh` beside `agent-run.sh`, since the runner's setup check runs it from its own folder. `README.md`: the hook's description ("The checks run automatically") and ShellCheck in its setup. `AGENTS.md`: "Verify", whose `npm run check` comment then lists ShellCheck and the scripts' tests.
 
 ## Acceptance checks
 
@@ -119,7 +119,7 @@ The PR's description lists the findings by code, with the count fixed and disabl
    - a finding staged in `.husky/pre-commit`: the commit fails and prints the finding;
    - a finding staged in a script, then fixed only in the working tree: the commit still fails, since the hook checks what's staged;
    - the reverse, a clean file staged and a finding only in the working tree: the commit succeeds;
-   - only `server/` staged: the hook's ShellCheck line isn't in its output.
+   - only `server/` staged, with a failing server test: the commit fails on the server's check, and the hook's ShellCheck line isn't in its output. The same for `app/` with a lint error. So the new case doesn't stop the others running.
 9. `npm run check` passes locally, and every CI job on the PR is green.
 
 ## Readiness review
@@ -172,6 +172,12 @@ Refined 2026-11-26 by Claude Code (claude-opus-5-5), while the user was away: th
   - Codex 1 (blocking, needs a run): the working tree's hook runs, not the staged one. Done: answered, a known gap; CI checks the committed hooks.
   - Codex 2 (blocking): a later try's uncommitted-changes failure can replace the version message in the draft. Evidence: `scripts/agent-run.sh:380`, `:678`. Done: answered, a known gap: the run's log keeps every try.
   - Codex 3 (blocking, needs a run): check 3's disable sat right after `#!`, where ShellCheck applies it to the whole file. Done: fixed, the placement rule, and a fixture with two findings, one disabled.
+  - Dropped: 0.
+- **Review round 5:** Codex (gpt-6.2-sol) and opencode (ollama-cloud/glm-5.3), blocking findings only. Five rounds in a row had blocking findings, so the user is asked how to go on.
+  - opencode: no findings, with a list of what it checked.
+  - Codex 1 (blocking): round 4's known gap said the run's log keeps every try, but each try's output replaces the last. Evidence: `scripts/agent-run.sh:380,388,654`. Done: fixed, the known gap now says so.
+  - Codex 2 (blocking): part 3's install list (`docs/backlog/agent-timer.md:41`) doesn't copy `lint-shell.sh`, which the installed runner's setup check needs. Done: fixed, in the implementation map.
+  - Codex 3 (blocking): check 8's `server/`-only case would pass with the old checks gone. Done: fixed, a failing server test and app lint must still fail the commit.
   - Dropped: 0.
 
 ## Decisions made for this ticket
