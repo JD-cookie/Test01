@@ -50,7 +50,7 @@ env -u SHELLCHECK_OPTS shellcheck --norc --format=gcc <files>
 - `--norc` and the unset `SHELLCHECK_OPTS` make the result the same for everyone: ShellCheck otherwise reads options from that variable and from `.shellcheckrc` files, in the tree and in the home folder ([ShellCheck's manual](https://github.com/koalaman/shellcheck/blob/master/shellcheck.1.md)), so a local setting could hide a finding CI reports.
 - The default severity, so `style` findings count too (Q3).
 - `--format=gcc` prints one finding per line, `file:line:col: severity: message [SCnnnn]`.
-- No `--external-sources`: ShellCheck then reads only the files it's given, so a sourced file outside the hook's snapshot can't change the result. The repo's scripts source nothing they ship: the one `.` is in `scripts/test/agent-run.test.sh:218`, of a path built at run time, which ShellCheck can't follow anyway (it reports `SC1090`, handled like any finding).
+- No `--external-sources`: ShellCheck then reads only the files it's given, so a sourced file outside the hook's snapshot can't change the result. The repo's scripts source nothing: the one `.` is in `scripts/test/agent-run.test.sh:218`, inside a heredoc that writes a stub, so ShellCheck reads it as text (no `SC1090` in today's run).
 
 It exits with ShellCheck's own status (0 no findings, 1 findings, 2 to 4 ShellCheck's errors), except for the version check below, which exits 10, a status ShellCheck doesn't use.
 
@@ -76,7 +76,16 @@ The builder's first steps, after the user's task below is done: write `scripts/l
 - fix it, if the fix keeps the behavior (the scripts' tests, `npm run test:scripts`, still pass), or
 - disable it on that line, with the reason, if the code is right as it is (for example `SC2016` on a `$` meant for another shell).
 
-The PR's description lists the findings by code, with the count fixed and disabled for each. The number isn't known yet: ShellCheck isn't installed here (Q5). If it's more than about 100, the builder stops and asks the user whether to split the fixes out.
+The PR's description lists the findings by code, with the count fixed and disabled for each. If the builder's count is more than about 100, it stops and asks the user whether to split the fixes out.
+
+**Counted 2026-11-29,** with ShellCheck 0.11.0 from apt, on `main` at a2ee1cf, as `lint-shell.sh` will run it (`env -u SHELLCHECK_OPTS shellcheck --norc --format=gcc` on the 7 files): 22 findings, in 2,933 lines. With `--format=gcc`, `info` and `style` both print as `note`.
+- `.husky/commit-msg:1`, `.husky/pre-commit:1`: `SC2148` (error), no shell known. The `# shellcheck shell=sh` lines fix both; checked as `sh` (`--shell=sh`), the two hooks have no findings.
+- `scripts/agent-run.sh` (5): `SC2100` at 40 (`LABEL_RUN=agent-run` read as arithmetic: a false alarm, quoting the value fixes it); `SC2016` at 370 and 505; `SC1112` at 521 (a `’` in the JavaScript inside a quoted heredoc, part of the PR description's heading); `SC2012` at 717.
+- `scripts/agent-token.sh:58`: `SC3043` (warning), `local` in a `#!/bin/sh` script. Ubuntu's `dash` has `local`, but POSIX doesn't.
+- `scripts/test/agent-run.test.sh` (9): `SC2100` at 67 (the same false alarm, `AGENT=runner-…`); `SC2010` at 302 and 457; `SC2012` at 304 and 307; `SC2016` at 800; `SC2028` at 917; `SC2030` at 1047 and `SC2031` at 1049 (a `PATH` change in a subshell, likely meant).
+- `scripts/test/ticket.test.sh` (5): `SC2129` at 228, 257, 348, 368, and 411 (style: several `>>` to one file).
+
+So 20 to fix or disable after the shell directives, well under 100: they fit this PR.
 
 ## Security and configuration
 
@@ -129,7 +138,7 @@ Refined 2026-11-26 by Claude Code (claude-opus-5-5), while the user was away. Th
 - **Goal, restated:** catch shell mistakes in the repo's scripts and hooks with a free linter, before a commit and in CI, instead of by a reviewer; the scripts' behavior stays the same.
 - **Is it needed:** not built: no `shellcheck` call in the repo, CI, or hooks (`grep -rn shellcheck`: only the two disable comments in `scripts/agent-run.sh`). No overlap with another row. Not dropped before (the backlog's history).
 - **Split:** "Free static checks in CI and pre-commit" fails "Fits one PR" (item 4): four tools, each with its own install, version, findings on today's code, and places to run, whose checks could each ship alone. Proposed: one row per tool, none blocking another, ShellCheck first. Approved by the user, 2026-11-27.
-- **Definition of Ready:** 1 pass. 2 pass. 3 pass (out-of-scope list). 4 pass, if today's findings are few (Q5). 5 pass after round 1. 6 pass (one task, with its check). 7 pass after round 1 (checks 1 to 9, the hook's by hand). 8 pass (rules 3 and 5). 9 pass. 10 pass: Q1 to Q5 answered on 2026-11-27.
+- **Definition of Ready:** 1 pass. 2 pass. 3 pass (out-of-scope list). 4 pass: 22 findings today, 2 of them fixed by the hooks' shell directive (Q5, counted 2026-11-29). 5 pass after round 1. 6 pass (one task, with its check). 7 pass after round 1 (checks 1 to 9, the hook's by hand). 8 pass (rules 3 and 5). 9 pass. 10 pass: Q1 to Q5 answered on 2026-11-27.
 - **Questions for the user** (recommended answers; "yes" accepts):
   - Q1, the split above → yes.
   - Q2, how ShellCheck is installed → apt on the dev machine (0.11.0 on Ubuntu 26.04), held at that version; the 0.11.0 release, checked by SHA-256, in CI; `lint-shell.sh` refuses another version.
