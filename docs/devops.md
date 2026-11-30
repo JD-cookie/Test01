@@ -167,7 +167,7 @@ Until `RELEASE_APP_CLIENT_ID` is set, the release workflow's job is skipped rath
 |---|---|
 | `server` | `npm ci` and `npm run check` (typecheck and tests) in `server/`, with a Valkey 9 service container and `VALKEY_URL` set, so the Valkey store tests run too |
 | `app` | `npm ci` and `npm run check` (typegen, lint, typecheck) in `app/` |
-| `scripts` | `npm ci` and `npm run test:scripts` at the root: the tests of `scripts/ticket.sh` (see [features/0008-ticket-system.md](features/0008-ticket-system.md)) and of the runner (see "The runner"). The cases that need a working `bwrap` are skipped where there isn't one |
+| `scripts` | `npm ci` at the root; ShellCheck 0.11.0 downloaded from its GitHub release and checked against the SHA-256 in the workflow, then `npm run lint:shell` (see "ShellCheck"); then `npm run test:scripts`: the tests of `scripts/ticket.sh` (see [features/0008-ticket-system.md](features/0008-ticket-system.md)), of the runner (see "The runner"), and of `scripts/lint-shell.sh`. The cases that need a working `bwrap` are skipped where there isn't one |
 
 And `.github/workflows/pr-title.yml` runs on PRs, including when the title is edited:
 
@@ -189,18 +189,75 @@ Check workflow changes with [actionlint](https://github.com/rhysd/actionlint) be
 podman run --rm -v "$PWD:/repo:Z" -w /repo docker.io/rhysd/actionlint:latest -no-color
 ```
 
+## ShellCheck
+
+[ShellCheck](https://www.shellcheck.net/) is a static analyser for shell scripts: it reads a script without running it and reports likely bugs, each with a code (`SC2086`, "Double quote to prevent globbing and word splitting") and a wiki page that explains it. `scripts/lint-shell.sh` runs it on every shell script in the repo, wherever it is, and every finding fails it, whatever its severity (`style` included).
+
+- **Setup, once per machine:** ShellCheck **0.11.0**, the version pinned in `scripts/lint-shell.sh` (`SHELLCHECK_VERSION`). On Ubuntu 26.04: `sudo apt install shellcheck && sudo apt-mark hold shellcheck`, so an upgrade can't move it. `bash scripts/lint-shell.sh --version-only` checks it: it prints nothing and exits 0. Without it, every commit is refused (the hook below), with the install command.
+- **Where it runs:** first in the root `npm run check` (`npm run lint:shell`, about two seconds); in the pre-commit hook on **every** commit, on the staged content; in CI's `scripts` job; and so in the runner's checks, whose setup check also checks the version (see "The runner").
+- **A finding:** fix it, or, if the code is right as it is, disable it on the line before the command, with one code and the reason: `# shellcheck disable=SC2016 # expanded inside the sandbox`. Never a disable for a whole file (one right after the `#!` line, before the first command, covers the whole file) or for the repo.
+- **A new version:** change the constant, CI's URL and SHA-256 in `.github/workflows/ci.yml`, and the dev machine's ShellCheck in the same PR, and handle the new findings there.
+
+### The files checked
+
+`scripts/lint-shell.sh` (bash) works on the folder it runs in, the root of a checkout or of the pre-commit hook's snapshot.
+
+**The candidates:**
+- **In a checkout** (a `.git` folder or file at the root): `git ls-files -z --cached --others --exclude-standard`, the tracked files and the untracked ones that aren't ignored. So a new script is checked before it's added.
+- **In a snapshot** (no `.git`): `find . -name node_modules \( -type d -o -type l \) -prune -o -type f -print0`.
+- In both, a candidate is kept only if it's a regular file that isn't reached through a symlink, its own name or a folder on its path: `realpath -e` of it must be exactly the root's `pwd -P` plus its path. A path inside a `node_modules` folder is skipped, even if it's tracked; a file that is itself named `node_modules` isn't.
+
+**The shell files,** among the candidates, are those where any of these holds:
+1. the name ends in `.sh` or `.bash`;
+2. it's directly in `.husky/`: husky runs every file there with `sh -e`, whatever its first line, so it's always checked;
+3. the first line is a `#!` line that runs `sh`, `bash`, `dash`, `ksh`, or `busybox sh`. The program is the last part of the first word's path. If that's `env`, it's the first word after it that isn't an option (`-S`, `-i`, `--`, `-iS`), an option's argument (`-u NAME`, `-C DIR`, `-a ARG0`, and their long forms), or an assignment (`NAME=value`). Words are split on spaces and tabs. So `#!/usr/bin/env -S -- bash` and `#!/usr/bin/env -u X LC_ALL=C bash` are bash.
+
+A `#!` line wins over the name, but not over the place: outside `.husky/`, a file whose `#!` line runs anything else (`#!/bin/zsh`, `#!/usr/bin/env node`) isn't checked, even if it's named `.sh`. A hook with such a line is checked, and ShellCheck fails it (`SC1008`). A file checked by its name or place, with no `#!` line, needs a `# shellcheck shell=sh` (or `bash`, `dash`, `ksh`) line, as the two hooks have; without one, ShellCheck reports `SC2148`.
+
+Never checked: anything under `scripts/test/fixtures/` (test inputs that are wrong on purpose), and anything under `.husky/_/` (husky's own files), by path, even if its ignore file is missing.
+
+**The run:** the files are read NUL-separated and passed as `./<path>`, so a name with a space or a new line works, and one starting with `-` isn't read as an option or as standard input:
+
+```sh
+env -u SHELLCHECK_OPTS shellcheck --norc --format=gcc -- ./<path>…
+```
+
+`--norc` and the unset `SHELLCHECK_OPTS` ignore `.shellcheckrc` files and the options variable, so a local setting can't hide a finding that CI reports. `--format=gcc` prints one finding per line, `./<path>:line:col: severity: message [SCnnnn]` (`info` and `style` both print as `note`). There's no `--external-sources`, so ShellCheck reads only the files it's given.
+
+**Exit codes:** ShellCheck's own (0 no findings, 1 findings, 2 to 4 its errors); 0 without running it if no shell file is found; **10** ShellCheck isn't on `PATH` or isn't 0.11.0 (checked first, with `env -u SHELLCHECK_OPTS shellcheck --version`), with `lint-shell: ShellCheck 0.11.0 is required, found <version, or none>. On Ubuntu 26.04: sudo apt install shellcheck && sudo apt-mark hold shellcheck`; **11** the files couldn't be listed (`git ls-files` or `find` failed, or a candidate can't be read), with `lint-shell: couldn't list the files to check: …`, without running ShellCheck, since a partial list would pass files it never checked; **12** an unknown option.
+
+### The pre-commit hook's snapshot
+
+The hook checks the tree being committed, not the working tree, so it makes a snapshot of it in a temporary folder on every commit:
+
+```sh
+tree=$(git write-tree)
+GIT_INDEX_FILE="$tmp/index" git read-tree "$tree"
+GIT_INDEX_FILE="$tmp/index" git checkout-index --all --prefix="$snapshot/"
+```
+
+`git write-tree` reads the index git is committing, even the temporary one of `git commit -- <paths>`. Exporting through an index of its own, instead of running `checkout-index` on the real index, matters twice: the real index's intent-to-add entries (`git add -N`) would be written as empty files, which aren't in the commit, and its skip-worktree files (a sparse checkout) would be left out, though they are in the commit. Then it prints `pre-commit: running ShellCheck on the staged content` and runs `bash scripts/lint-shell.sh` from the snapshot's root, before the other parts' checks, which use the same snapshot.
+
+### Known gaps
+
+- Workflows' `run:` steps aren't checked here. actionlint runs ShellCheck on them (its image includes ShellCheck), but it's run by hand, and its image isn't pinned.
+- A shell script with neither a shell name nor a shell `#!` line, such as a file meant to be sourced, named `env`, isn't found. Give it a `.sh` name and a `# shellcheck shell=` line.
+- Shell inside Markdown and the runner's prompts isn't checked.
+- Git runs the hook from the working tree, not the staged one: a commit that stages a changed `.husky/pre-commit` runs the working tree's copy. CI still checks the committed hooks.
+
 ## Workflows
 
 ### Run the tests
 
 ```bash
-npm run check                  # repo root: everything below
+npm run check                  # repo root: everything below, ShellCheck first
+npm run lint:shell             # ShellCheck on every shell script (see "ShellCheck"), about two seconds
 npm --prefix server run check  # typecheck + API tests, each on a fresh in-memory database
 npm --prefix app run check     # typegen + lint + typecheck
-npm run test:scripts           # the ticket script's and the runner's tests (scripts/test/), about three minutes
+npm run test:scripts           # the tests of the ticket script, the runner, and lint-shell.sh (scripts/test/), about three minutes
 ```
 
-The pre-commit hook runs these automatically for the parts you changed (`server/`, `app/`, `scripts/`; see the README), and CI runs them on every PR.
+The pre-commit hook runs these automatically on the staged content: ShellCheck on every commit, then the checks for the parts you changed (`server/`, `app/`, `scripts/`; see the README). CI runs them on every PR.
 
 ### Development: the app on your phone with live reload
 
@@ -258,7 +315,7 @@ Deploy the server before the app because a new app may rely on new endpoints, wh
 
 `scripts/agent-run.sh` builds the next `ready` ticket into a PR, with Claude Code in headless mode, as the GitHub App `JD-cookie-Agent` (`jd-cookie-agent[bot]`). The whole design is in [features/0007-agent-runner.md](features/0007-agent-runner.md); this is how to operate it.
 
-- **Setup, once per machine:** the App's key in `~/.config/jd-cookie-agent/app.pem` (mode `600`) and its client ID in `app.env` beside it, Qodo's bot reviews on, and a ruleset on `main` (the spec's "Setup"). Then `scripts/agent-run.sh check` checks the tools, that `bwrap` hides a folder and has no network, the key, and that a token can be made. It changes nothing.
+- **Setup, once per machine:** the App's key in `~/.config/jd-cookie-agent/app.pem` (mode `600`) and its client ID in `app.env` beside it, Qodo's bot reviews on, and a ruleset on `main` (the spec's "Setup"). Then `scripts/agent-run.sh check` checks the tools, that ShellCheck is the pinned version, that `bwrap` hides a folder and has no network, the key, and that a token can be made. It changes nothing.
 - **Running it:** `scripts/agent-run.sh`, by hand, from a login session (it needs `XDG_RUNTIME_DIR`). One run does one step and exits: it builds the next free ticket into a PR, or does nothing while one of its PRs is open. It works in its own clone, `~/.local/share/jd-cookie-agent/repo`, never in your checkout. A build takes up to a few hours: three agent tries of up to 45 minutes, each followed by `npm run check` in a sandbox.
 - **Following a run:** the script prints its log as it goes, and keeps it in `~/.local/state/jd-cookie-agent/logs/`. Each run's files (the agent's output, the prompts, saved work) are in `~/.local/state/jd-cookie-agent/runs/`. Its PRs have the label `agent-run`.
 - **`needs-help`:** the runner stopped for you. The PR is a draft, and its description says why, where the run's folder is, and how to restore saved work. Fix what's needed by hand, then mark it ready for review. The runner does nothing more on it. Its usage of Claude counts against your own limits: a usage limit also stops it this way, with the reset time.
@@ -279,3 +336,4 @@ Deploy the server before the app because a new app may rely on new endpoints, wh
 - 0006: Keep the spec separate from the ticket history ([ticket](tickets/0006-spec-and-tickets.md))
 - 0007: A runner that builds a ready ticket into a PR ([ticket](tickets/0007-agent-runner.md))
 - 0008: Mark a blocked ticket `ready` before its blockers are built ([ticket](tickets/0008-ready-before-blockers.md))
+- 0011: Check the shell scripts with ShellCheck ([ticket](tickets/0011-shellcheck.md))

@@ -182,7 +182,7 @@ Only the owner releases a claim, by deleting the ticket's branch on `origin`. Th
 ## Implementation map
 
 - `scripts/ticket.sh`: POSIX `sh` and `awk`. `tickets()` reads the numbered rows; `waiting_on()` reads a row's blockers and checks each; `ready_tickets()` is `list`; `claim()`, `claim_next()`, `verify()`, and `still_ready()` as above.
-- `scripts/test/ticket.test.sh`: the acceptance checks below, against a scratch bare `origin` and a scratch clone. `npm run test:scripts` runs it, with `scripts/test/agent-run.test.sh`, in the pre-commit hook (when `scripts/` changes) and in CI's `scripts` job.
+- `scripts/test/ticket.test.sh`: the acceptance checks below, against a scratch bare `origin` and a scratch clone. `npm run test:scripts` runs it, with `scripts/test/agent-run.test.sh` and `scripts/test/lint-shell.test.sh`, in the pre-commit hook (when `scripts/` changes) and in CI's `scripts` job.
 - `docs/backlog/README.md`: the statuses, "How it works", and the table itself.
 - Callers: the `next-ticket` and `refine-ticket` skills, and `scripts/agent-run.sh`, which counts only a `list` line of exactly `<slug>  ready` as free.
 
@@ -218,3 +218,4 @@ Two agents racing for one ticket stay a check by reading the code: the create-on
 ## Changes
 
 - 0008: Mark a blocked ticket `ready` before its blockers are built ([ticket](../tickets/0008-ready-before-blockers.md))
+- 0011: Check the shell scripts with ShellCheck ([ticket](../tickets/0011-shellcheck.md))

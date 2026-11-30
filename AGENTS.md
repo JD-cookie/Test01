@@ -32,7 +32,7 @@ Containers use **podman**, not Docker.
 ## Verify
 
 ```bash
-npm run check                # everything: the server's typecheck + tests, then the app's typegen + lint + typecheck
+npm run check                # everything: ShellCheck, the server's typecheck + tests, the app's typegen + lint + typecheck, then the scripts' tests
 npm --prefix server run check
 npm --prefix app run check
 ```

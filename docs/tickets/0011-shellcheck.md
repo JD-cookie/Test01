@@ -1,8 +1,10 @@
 # Check the shell scripts with ShellCheck
 
-Status: ready (2026-11-29), as ticket 0011. In the PR that builds it, it moves to `docs/tickets/` (ticket 0006's layout).
+Status: built (2026-11-29), as ticket 0011, by Claude Code (claude-opus-5-5) in a session with the user (claim `298a6e51`, `claude-00cb8987`).
 
-Part 1 of the split of "Free static checks in CI and pre-commit" (see [the research](review-tools-research.md)), proposed 2026-11-26 and approved by the user 2026-11-27. The other parts, each its own row: zizmor on the workflows, gitleaks on commits, and lychee on the docs' links. None blocks another.
+**Spec docs changed:** [docs/devops.md](../devops.md) (its new "ShellCheck" section, the CI table, "Run the tests", and the runner's setup line), [0007-agent-runner.md](../features/0007-agent-runner.md), [0008-ticket-system.md](../features/0008-ticket-system.md).
+
+Part 1 of the split of "Free static checks in CI and pre-commit" (see [the research](https://github.com/JD-cookie/Test01/blob/4e64c45f06332868987d91f7404ed8d150592817/docs/backlog/review-tools-research.md)), proposed 2026-11-26 and approved by the user 2026-11-27. The other parts, each its own row: zizmor on the workflows, gitleaks on commits, and lychee on the docs' links. None blocks another.
 
 ## Summary
 
@@ -54,12 +56,12 @@ In both modes, a path inside a `node_modules` folder (or a link named `node_modu
 
 Names are read NUL-separated into a bash array and passed to ShellCheck as arguments, each as `./<path>` (as `find` prints them) and after `--`, so a name with a space or a new line works, and one starting with `-` isn't read as an option or as standard input (probed 2026-11-29: `shellcheck --norc --format=gcc --x.sh` exits 3, "unrecognized option"; `-- -`, for a file named `-`, reads standard input; `-- ./-` reports the file). Findings print as `./scripts/x.sh:…`.
 
-**If listing fails:** `git ls-files` or `find` exiting non-zero, or a candidate that can't be read for its first line, makes it print `lint-shell: couldn't list the files to check: <the command's message, or the file>` and exit 11, without running ShellCheck, even if some names came out first: a partial list would pass files it never checked. That's why the script is bash, not `sh`: the repo's other big scripts are bash already, and bash is on the dev machine, in CI, and in the runner's sandbox.
+**If listing fails:** `git ls-files`, `find`, or the `sort -zu` that orders and de-duplicates the names (git lists a path in a merge conflict once per stage) exiting non-zero, or a candidate that can't be read for its first line, makes it print `lint-shell: couldn't list the files to check: <the command's message, or the file>` and exit 11, without running ShellCheck, even if some names came out first: a partial list would pass files it never checked. That's why the script is bash, not `sh`: the repo's other big scripts are bash already, and bash is on the dev machine, in CI, and in the runner's sandbox.
 
 **The shell files,** among the candidates: a file is checked if any of these holds:
 1. its name ends in `.sh` or `.bash`;
 2. it's directly in `.husky/`: husky runs every file there as a hook with `sh -e`, whatever its first line (`.husky/_/h`: `sh -e "$s" "$@"`), so each one is shell, and is always checked;
-3. its first line is a `#!` line that runs `sh`, `bash`, `dash`, `ksh`, or `busybox sh`, directly or through `env`: `#!/bin/sh`, `#!/usr/bin/env bash`, `#!/bin/bash -e`. The program is the last part of the `#!` line's first word's path; if that's `env`, it's the first word after it that isn't an option (`-S`, `-i`, `-`, `--`, and the like, joined `-iS` too), an option's argument (`-u NAME`, `-C DIR`), or an assignment (`NAME=value`): so `#!/usr/bin/env -S -- bash` and `#!/usr/bin/env -u X LC_ALL=C bash` run `bash`. Words are split on spaces and tabs.
+3. its first line is a `#!` line that runs `sh`, `bash`, `dash`, `ksh`, or `busybox sh`, directly or through `env`: `#!/bin/sh`, `#!/usr/bin/env bash`, `#!/bin/bash -e`. The program is the last part of the `#!` line's first word's path; if that's `env`, it's the first word after it that isn't an option (`-S`, `-i`, `-`, `--`, and the like, joined `-iS` too), an option's argument (`-u NAME`, `-C DIR`, `-a ARG0`, and the long forms `--unset`, `--chdir`, `--argv0`), or an assignment (`NAME=value`): so `#!/usr/bin/env -S -- bash` and `#!/usr/bin/env -u X LC_ALL=C bash` run `bash`. Words are split on spaces and tabs.
 
 A `#!` line wins over the name, but not over the place: a file outside `.husky/` whose first line is a `#!` line for anything else (`#!/bin/zsh`, `#!/usr/bin/env node`) isn't checked, even if it's named `.sh`. A hook with such a line is checked, and ShellCheck fails it (`SC1008`, "This shebang was unrecognized", probed 2026-11-29), which is right: husky would run it with `sh`. A file checked by its name or place with no `#!` line needs a `# shellcheck shell=<sh, bash, dash, or ksh>` line, as the hooks get (below); without one, ShellCheck reports `SC2148`, which fails the check like any finding.
 
@@ -82,7 +84,7 @@ env -u SHELLCHECK_OPTS shellcheck --norc --format=gcc -- <files>
 - `--format=gcc` prints one finding per line, `file:line:col: severity: message [SCnnnn]`.
 - No `--external-sources`: ShellCheck then reads only the files it's given, so a sourced file outside the hook's snapshot can't change the result. The repo's scripts source nothing: the one `.` is in `scripts/test/agent-run.test.sh:218`, inside a heredoc that writes a stub, so ShellCheck reads it as text (no `SC1090` in today's run).
 
-It exits with ShellCheck's own status (0 no findings, 1 findings, 2 to 4 ShellCheck's errors), except for the version check below, which exits 10, and a failed listing (above), which exits 11: statuses ShellCheck doesn't use. With no shell files found, it exits 0 without running ShellCheck.
+It exits with ShellCheck's own status (0 no findings, 1 findings, 2 to 4 ShellCheck's errors), except for the version check below, which exits 10, and a failed listing (above), which exits 11, and an unknown option, which exits 12 (decided in the build): statuses ShellCheck doesn't use. With no shell files found, it exits 0 without running ShellCheck.
 
 The husky hooks have no `#!` line (husky runs them with `sh -e`), so each gets `# shellcheck shell=sh` as its first line.
 
@@ -116,6 +118,23 @@ The PR's description lists the findings by code, with the count fixed and disabl
 - `scripts/test/ticket.test.sh` (5): `SC2129` at 228, 257, 348, 368, and 411 (style: several `>>` to one file).
 
 So 20 to fix or disable after the shell directives, well under 100: they fit this PR.
+
+**As built** (the same 22, re-run on the branch): 13 fixed, 9 disabled on their line with the reason.
+
+| Code | Where | Count | What was done |
+|---|---|---|---|
+| `SC2148` | the two hooks | 2 | fixed: `# shellcheck shell=sh` as the first line |
+| `SC2100` | `LABEL_RUN` in `agent-run.sh`, `AGENT` in its test | 2 | fixed: the values quoted, with a comment |
+| `SC1112` | `agent-run.sh`, the `’` in the JavaScript | 1 | fixed: written `\u2019` in the JavaScript string, the same character |
+| `SC3043` | `agent-token.sh:58` | 1 | fixed: `local out` dropped; `out` is used only in that function, and no other variable has the name |
+| `SC2030`, `SC2031` | `agent-run.test.sh:1047`, `:1049` | 2 | fixed: `PATH=… "$runner" check` as a prefix in the subshell, instead of `export` |
+| `SC2129` | `ticket.test.sh`, five cases | 5 | fixed: each case's rows written in one `{ …; } >>"$T/rows"` |
+| `SC2016` | `agent-run.sh:370`, `:505`, `agent-run.test.sh:800` | 3 | disabled: the `$` is for the sandbox's `sh`, for `node` (JavaScript), and for a stub's `sh`. The first already had a disable, on the line before `sandbox_cmd`, so it covered that command, not the `timeout` it was meant for: moved |
+| `SC2012` | `agent-run.sh:717`, `agent-run.test.sh:304`, `:307` | 3 | disabled: `ls` of the runner's and the stubs' own file names |
+| `SC2010` | `agent-run.test.sh:302`, `:457` | 2 | disabled: the same |
+| `SC2028` | `agent-run.test.sh:917` | 1 | disabled: the `\n` is for the `printf` in the line the test writes |
+
+The new `scripts/lint-shell.test.sh` has two more `SC2016` disables, for the `$1` in its scratch scripts. The scripts' tests pass with every change, so the behavior is the same.
 
 ## Security and configuration
 
@@ -274,3 +293,38 @@ Refined 2026-11-26 by Claude Code (claude-opus-5-5), while the user was away. Th
 - **Today's findings are fixed, or disabled on their line with the reason** (Q4, 2026-11-27); never a file-wide or repo-wide disable.
 - **ShellCheck is installed before the ticket is marked ready** (Q5, 2026-11-27), so today's findings can be counted first. The user installed it on 2026-11-29; the count is under "Today's findings".
 - **Every shell script in the repo is checked, wherever it is** (2026-11-29, the user's question, with option B): by its name (`.sh`, `.bash`), by its place (`.husky/`), or by a shell `#!` line, except the test fixtures under `scripts/test/fixtures/`.
+
+## Delivery and review
+
+Built 2026-11-29 on the branch `0011-shellcheck`, by Claude Code (claude-opus-5-5), in a session with the user.
+
+**The acceptance checks:**
+1. **Today's code is clean:** `npm run lint:shell` exits 0 on the branch, with the apt 0.11.0 and with the release's binary. CI: see the PR's `scripts` job.
+2. to 6. **In `scripts/test/lint-shell.test.sh`:** `ok 2` to `ok 6`, locally, in the pre-commit hook, and inside the runner's real `bwrap` sandbox (the runner's test runs the whole `test:scripts` there). To check that the test catches real breakage, eleven changes were made, one at a time, to a copy of `lint-shell.sh`: dropping `--norc`, keeping `SHELLCHECK_OPTS`, dropping the `realpath` rule, the `node_modules` skip, the `.husky/_` skip, the `./` before a hook's name, the `env` parsing, the hooks' place rule, the listing-failure exit, and the `#!` rule. Ten failed the test. The one that didn't, dropping the `--` before the names, is harmless: every name already starts with `./`.
+7. **The runner's setup:** in `scripts/test/agent-run.test.sh`'s check 5 (as the runner's spec has it): `ok 5`, with the `shellcheck` stub printing `0.11.0` (`ok: shellcheck 0.11.0`) and `0.9.0` (`FAIL:` and the message, exit 1).
+8. **The hook,** by hand on the branch, in a scratch clone with the hooks installed:
+   - a finding staged in `.husky/pre-commit`: refused, `./.husky/pre-commit:71:4: note: Double quote to prevent globbing and word splitting. [SC2086]`;
+   - a finding staged in a new `tools/x.sh`: refused, `./tools/x.sh:2:4: … [SC2086]`;
+   - a finding staged in `scripts/agent-token.sh`, then fixed only in the working tree: refused, `./scripts/agent-token.sh:97:4: … [SC2086]`;
+   - a clean `tools/y.sh` staged, with a finding only in the working tree: committed;
+   - only a doc staged: `pre-commit: running ShellCheck on the staged content`, then committed;
+   - an intent-to-add empty `new.sh` (`git ls-files --stage`: `e69de29…`, the empty blob) and a doc staged: committed;
+   - a clean change staged in `scripts/agent-token.sh` only: ShellCheck, then `test:scripts`, which printed `lint-shell.test.sh`'s `ok 2` to `ok 6` (no `skip`), then committed; the branch was the same, the index matched the new `HEAD`, and its parent was the base;
+   - only a failing server test staged: the ShellCheck line, then refused by the server's tests (`✖ fails on purpose`); only an app file with a lint error staged (a hook called conditionally): the ShellCheck line, then refused by `expo lint` (`react-hooks/rules-of-hooks`);
+   - the claim: with a `shellcheck` stub printing `version: 0.9.0` first on `PATH`, `scripts/ticket.sh claim 0010-agent-pr-reviews me` against a scratch bare origin printed `lint-shell`'s version message and `ticket: the claim commit failed (see above), so nothing was pushed.`, and exited 2; the origin had only `main`.
+9. `npm run check` passes locally (ShellCheck, the server, the app, and the three script suites). CI: see the PR.
+
+The first try of the scripts-only hook case failed, for a reason in the scratch setup, not the change. Its root `node_modules` was a link into `/tmp`, and the runner's in-sandbox test binds only the link's final target, so the sandbox couldn't follow the link's first hop. With a real `node_modules` folder, as a checkout has, it passed.
+
+**Changed from the version marked ready,** small gaps decided in the build:
+- An unknown option exits 12, with a usage line.
+- `env`'s `-a ARG0` (GNU `env` 9's `--argv0`) and the long forms `--unset`, `--chdir`, and `--argv0` take an argument too.
+- The names are sorted and de-duplicated (`sort -zu`), so both modes report in the same order, and a path in a merge conflict, which git lists once per stage, is checked once. A failed sort is a failed listing.
+- The hook puts the snapshot and its index in one temporary folder (`$tmp/snapshot`, `$tmp/index`), removed on exit, so the index file isn't a candidate.
+- Check 7 is a case in `agent-run.test.sh`'s check 5, beside the other `agent-run.sh check` cases, and the runner's spec lists it there.
+- The spec of the check (the files, the run, the exit codes, the hook's snapshot, the known gaps) went into a new "ShellCheck" section of `docs/devops.md`, as the place that says what the system does now. `README.md` gained ShellCheck in its requirements and in the hook's table, and `AGENTS.md`'s "Verify" comment lists it.
+- The release's SHA-256, computed from the download on 2026-11-29 (the release page lists no checksums): `8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198`. The binary inside reports `version: 0.11.0`, and gives the same results on the repo and in the tests as the apt build.
+
+**Review:** see the PR.
+
+**Rules, skills, and reviewers' context:** one thing for the user to consider, not changed here. A comment that starts with `# shellcheck` is read as a directive, so `# shellcheck: answers …` in a test stopped ShellCheck with `SC1073`. A line in `AGENTS.md`'s Setup, or in the `next-ticket` skill, could say so.
