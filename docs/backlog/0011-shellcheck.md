@@ -1,6 +1,6 @@
 # Check the shell scripts with ShellCheck
 
-Status: **designed**. When the user marks it `ready`, it gets a number and this doc is renamed `NNNN-shellcheck.md`. In the PR that builds it, it moves to `docs/tickets/` (ticket 0006's layout).
+Status: ready (2026-11-29), as ticket 0011. In the PR that builds it, it moves to `docs/tickets/` (ticket 0006's layout).
 
 Part 1 of the split of "Free static checks in CI and pre-commit" (see [the research](review-tools-research.md)), proposed 2026-11-26 and approved by the user 2026-11-27. The other parts, each its own row: zizmor on the workflows, gitleaks on commits, and lychee on the docs' links. None blocks another.
 
@@ -101,7 +101,7 @@ So 20 to fix or disable after the shell directives, well under 100: they fit thi
 
 ## Tasks for the user
 
-1. **Don't run the runner** (`scripts/agent-run.sh`) from the ready PR's merge until the building session has claimed this ticket by name (`scripts/ticket.sh claim NNNN-shellcheck <agent>`): the runner would claim it, and couldn't push it. The builder checks that the claim is the session's: `git log -1 --format=%B origin/NNNN-shellcheck` after `git fetch` ends with `Claimed-By: <the session's agent name>` (`scripts/ticket.sh list` shows only that a claim exists).
+1. **Don't run the runner** (`scripts/agent-run.sh`) from the ready PR's merge until the building session has claimed this ticket by name (`scripts/ticket.sh claim 0011-shellcheck <agent>`): the runner would claim it, and couldn't push it. The builder checks that the claim is the session's: `git log -1 --format=%B origin/NNNN-shellcheck` after `git fetch` ends with `Claimed-By: <the session's agent name>` (`scripts/ticket.sh list` shows only that a claim exists).
 2. **Install ShellCheck 0.11.0** on the dev machine, before the build starts (the builder needs it for today's findings, and the hook and the runner need it after): `sudo apt install shellcheck`, then `sudo apt-mark hold shellcheck`, so an upgrade can't move it past the pin. The builder checks with `sh scripts/lint-shell.sh --version-only`, which prints nothing and exits 0.
 
 ## Implementation map
@@ -188,6 +188,7 @@ Refined 2026-11-26 by Claude Code (claude-opus-5-5), while the user was away. Th
   - Codex 2 (blocking): part 3's install list (`docs/backlog/agent-timer.md:41`) doesn't copy `lint-shell.sh`, which the installed runner's setup check needs. Done: fixed, in the implementation map.
   - Codex 3 (blocking): check 8's `server/`-only case would pass with the old checks gone. Done: fixed, a failing server test and app lint must still fail the commit.
   - Dropped: 0.
+- **Approved by the user:** 2026-11-29
 
 ## Decisions made for this ticket
 
