@@ -6,7 +6,7 @@
     "prepare": "husky",
     "check": "npm run lint:shell && npm --prefix server run check && npm --prefix app run check && npm run test:scripts",
     "lint:shell": "bash scripts/lint-shell.sh",
-    "test:scripts": "bash scripts/test/ticket.test.sh && bash scripts/test/agent-run.test.sh && bash scripts/test/lint-shell.test.sh",
+    "test:scripts": "bash scripts/test/ticket.test.sh && bash scripts/test/agent-run.test.sh && bash scripts/test/lint-shell.test.sh && bash scripts/test/agent-review.test.sh",
     "commitlint": "commitlint"
   },
   "devDependencies": {

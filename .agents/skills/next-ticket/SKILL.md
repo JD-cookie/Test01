@@ -48,6 +48,17 @@ Read the ticket's design doc, `docs/backlog/NNNN-slug.md`, all of it. Its accept
 
 ## 3. Open the PR
 
+**First, review it with our agents.** After `npm run check` passes and the work is committed, run `scripts/agent-review.sh`. It reviews the branch's commits since `main` with five reviewers at once (Codex, Claude Code, and opencode with each of its models), read-only, in a throwaway clone, and prints a summary and its run folder. It doesn't judge the findings; you do. The runner doesn't run it yet (ticket 0009's redesign will), so the runner's agent skips this part. What to do on each exit:
+- **0:** check each finding: open the file and line it names, then keep it (fix it in a new commit, and run `npm run check` again), answer it (it's right as it is, with the reason), or drop it (no evidence, or evidence that doesn't show it). Say in the PR's body what the run found and what was done, naming any reviewer that didn't finish.
+- **1** (no reviewer finished): run it once more. If it fails again, open the PR anyway, and say so in its body: the reviewers are a help, not a gate.
+- **2:** commit, then run it again. **3:** nothing to review; go on.
+- **4, 5, or 7:** stop and tell the user, with the script's output: a reviewer wrote something, opencode's permissions weren't read-only, or the setup failed.
+- **6:** the branch moved while it ran. Run it again once the branch is still, so the PR's head is the one reviewed.
+
+Run it once per PR, before the PR opens. After the last attempt, add one row per reviewer per run to [`reviewers.md`](reviewers.md), from the summaries you kept, in one commit before the PR opens (rows written between attempts would be an uncommitted change, which the next attempt refuses). Which runs get rows is in that file.
+
+Then open the PR:
+
 - **Title:** a Conventional Commits title. The type and scope should match the change, e.g. `feat(server): delete expired session rows`. Use `!` for breaking changes.
 - **Body:**
   - Start with `Ticket: NNNN-slug (docs/tickets/NNNN-slug.md)`.

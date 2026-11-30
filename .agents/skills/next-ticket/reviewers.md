@@ -1,0 +1,24 @@
+# Agent reviewers of a PR, and how they did
+
+The `next-ticket` skill (step 3) runs `scripts/agent-review.sh` before each PR opens, and the agent that checks the findings adds rows here. Over several PRs, the table shows which reviewers find what the others miss, and whether one adds nothing. The spec is `docs/features/0010-agent-pr-reviews.md`.
+
+## How to fill it in
+
+One row per reviewer per run, written once after the last attempt for a PR, in one commit before the PR opens.
+
+- **Which runs get rows:** a run that exited 0 gets each reviewer's status and, for those that finished, its counts. One that exited 1 (none finished) gets each reviewer's status only. One that exited 6 after starting the reviewers gets each reviewer's status only, marked `superseded`, since its findings are about an older head (the run after it counts). Exits 2, 3, 5, and 7 started no reviewer, and get no rows, and neither does exit 4, which stops for the user, nor an exit 6 before any reviewer started.
+- **PR:** its number, or the branch's name before the PR exists.
+- **Head:** the reviewed head sha from the run's summary (the first 7 characters), from before any fixes.
+- **Reviewer** and **Model:** as the summary lists them.
+- **Status:** `finished`, `failed (exit N)`, `timed out`, or `superseded`, as the summary says.
+- **Kept:** findings that were fixed, or turned into a question for the user.
+- **Answered:** findings checked and left as they are, with the reason.
+- **Dropped:** findings with no evidence, or evidence that doesn't show what they claim.
+- **Only this one:** kept findings no other reviewer in the run made. A finding that two reviewers made counts once under each of them, and in neither's "only this one".
+
+A reviewer that didn't finish gets its status and no counts (leave them empty).
+
+## Results
+
+| Date | PR | Head | Reviewer | Model | Status | Kept | Answered | Dropped | Only this one |
+|---|---|---|---|---|---|---|---|---|---|
