@@ -118,10 +118,12 @@ What the steps below mean by:
       | map(if .__typename == "CheckRun"
             then {k: "\(.workflowName)/\(.name)", t: (.startedAt // ""), s: "\(.status) \(.conclusion)"}
             else {k: .context, t: (.startedAt // ""), s: "COMPLETED \(.state)"} end)
-      | group_by(.k) | map(max_by(.t)) | .[] | "\(.k) \(.s)"'
+      | group_by(.k)
+      | map((map(select(.s | startswith("COMPLETED ") | not)) | first) // max_by(.t))
+      | .[] | "\(.k) \(.s)"'
     ```
 
-    It lists at least the four jobs `CI/server`, `CI/app`, `CI/scripts`, and `PR title/pr-title` (an empty or partial list isn't done), and every line it prints, those four and any job the PR itself adds, is `COMPLETED SUCCESS`. A job run more than once on the head counts by its latest run (editing the PR reruns `pr-title`, cancelling the run in progress), and a commit status from an integration counts as `COMPLETED <its state>`. A job that hasn't reported yet, or is still `IN_PROGRESS` or `QUEUED` (`PENDING` for a status), means CI isn't done; any other result (`FAILURE`, `CANCELLED`, `SKIPPED`, `ERROR`) means it isn't green.
+    It lists at least the four jobs `CI/server`, `CI/app`, `CI/scripts`, and `PR title/pr-title` (an empty or partial list isn't done), and every line it prints, those four and any job the PR itself adds, is `COMPLETED SUCCESS`. A job run more than once on the head counts by a run still queued or in progress if it has one, and otherwise by its latest run (editing the PR reruns `pr-title`, cancelling the run in progress; a queued run has no start time yet), and a commit status from an integration counts as `COMPLETED <its state>`. A job that hasn't reported yet, or is still `IN_PROGRESS` or `QUEUED` (`PENDING` for a status), means CI isn't done; any other result (`FAILURE`, `CANCELLED`, `SKIPPED`, `ERROR`) means it isn't green.
   - The branch is up to date with `main`: `git merge-base --is-ancestor origin/main HEAD` after `git fetch origin`.
   - Step 3's agent review is done: it exited 0 and its findings are fixed or answered, or it failed twice and the PR's body says so, or it exited 3 (nothing to review).
 
@@ -160,14 +162,14 @@ The steps:
      if [ "$st" -eq 1 ]; then
        names=$(printf '%s\n' "$out" | tail -n +2)
        [ -n "$names" ] || exit 0
-       printf '%s\n' "$names" | grep -qv '^docs/' && exit 0
+       printf '%s\n' "$names" | grep -qvE '^"?docs/' && exit 0
      fi
      git diff --quiet "$tree" HEAD -- . ':!docs/'
      case $? in 0) exit 1 ;; 1) exit 0 ;; *) exit 2 ;; esac
    )
    ```
 
-   It exits 0 when there's code to ask about, 1 when there isn't, and 2 when the test itself failed (a fetch, a missing commit): then tell the user, and don't post. When Git's own merge of the reviewed commit and `main` conflicts, `git merge-tree` exits 1 and lists the conflicted paths after the tree. A conflict in any path outside `docs/` asks without comparing trees, even if the branch's own merges went cleanly or kept its side: that asks once more than strictly needed, the safe way, and never lets code through unseen. A conflict only in `docs/` (the shared tables, most often) is left out like any other docs change, and the rest of the tree is compared. (`merge-tree` also exits 1 for a commit it can't find, so the test checks `$r` first.) The subshell keeps `exit` from closing your shell.
+   It exits 0 when there's code to ask about, 1 when there isn't, and 2 when the test itself failed (a fetch, a missing commit): then tell the user, and don't post. When Git's own merge of the reviewed commit and `main` conflicts, `git merge-tree` exits 1 and lists the conflicted paths after the tree, one per line (a path with special or non-ASCII characters is quoted, `"docs/caf\303\251.md"`, hence the `"?`). A conflict in any path outside `docs/` asks without comparing trees, even if the branch's own merges went cleanly or kept its side: that asks once more than strictly needed, the safe way, and never lets code through unseen. A conflict only in `docs/` (the shared tables, most often) is left out like any other docs change, and the rest of the tree is compared. (`merge-tree` also exits 1 for a commit it can't find, so the test checks `$r` first.) The subshell keeps `exit` from closing your shell.
 5. **Before handing the PR back for the merge,** and after every later push (a CI fix, the user's comments, a merge of `main`), count the requests again and go through every request, oldest first, as in 3: a result not handled yet is handled, a late answer included; a closed window with no answer is overlapping requests; and the latest request, with no answer yet, is waited for as in 3, whoever posted it. A request the user has already decided about (a skip, a notice, no answer) isn't taken to them again: only a late answer to it is looked for. Then, if only one request has been made and no decision of the user's stopped the asking, run 4's test again against the PR's head: code changed after the review gets the second request then, so it isn't merged unseen. After the second request, later code changes aren't reviewed by Qodo; the Delivery and review section names them.
 
 ### The rest of the review
