@@ -296,4 +296,7 @@ The rows are in `.agents/skills/next-ticket/reviewers.md`.
 
 The new cases fail on the script before these fixes, except "no clone left" while cloning, which holds by luck there: the clone hasn't been made yet when that run dies.
 
+**Qodo's second review** (on 29d924c): the six fixes resolved, the ignored-files finding still open (answered above), and one new one:
+- **The first PR's review would run an empty script:** the skill's snippet wrote each `git show origin/main:<file>` to a temporary file without checking it, so with no script on `main` (this PR), `bash` ran an empty file and exited 0, with no reviewer. Fixed: the snippet runs the branch's own copy when `main` has none, and stops, running nothing, if any copy fails. Dry-run in the checkout for each case: no copy on `main` (the branch's script), a copy (the temporary one), and a file missing (nothing, with the message).
+
 **Rules, skills, and reviewers' context:** nothing to change in `AGENTS.md`. The skill's step 3 changed, as above.
