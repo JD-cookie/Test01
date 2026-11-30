@@ -85,3 +85,5 @@ One row per reviewer per round. **Kept** findings were fixed in the doc or turne
 | 2026-11-29 | Ask Qodo once per PR | 4 | opencode | ollama-cloud/deepseek-v4-pro | 0 | 0 | 0 |
 | 2026-11-30 | Ask Qodo once per PR | 5 | Codex | gpt-6.2-sol | 5 | 0 | 0 |
 | 2026-11-30 | Ask Qodo once per PR | 5 | opencode | ollama-cloud/deepseek-v4-pro | 2 | 0 | 0 |
+| 2026-11-30 | Ask Qodo once per PR | 6 | Codex | gpt-6.2-sol | 4 | 1 | 0 |
+| 2026-11-30 | Ask Qodo once per PR | 6 | opencode | ollama-cloud/deepseek-v4-pro | 1 | 0 | 0 |
