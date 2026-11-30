@@ -38,7 +38,7 @@ What doesn't change: what a run does (parts 1 and 2), and the user still marks t
 
 ### The runner's copy
 
-`install` copies `agent-run.sh`, `agent-token.sh`, and `scripts/agent-run/` (the prompts and `settings.json`) to `${XDG_DATA_HOME:-$HOME/.local/share}/jd-cookie-agent/bin/`, and the service runs that copy. Part 1 reads the prompts and settings from beside the running script, so the copy reads its own. The timer then runs what the user installed, from the user's checkout when they ran `install`, and not whatever branch that checkout is on later, nor anything in the runner's clone, which the agent can edit. Running `install` again updates the copy.
+`install` copies `agent-run.sh`, `agent-token.sh`, `lint-shell.sh` (the runner's setup check runs it from its own folder, for ShellCheck's version), and `scripts/agent-run/` (the prompts and `settings.json`) to `${XDG_DATA_HOME:-$HOME/.local/share}/jd-cookie-agent/bin/`, and the service runs that copy. Part 1 reads the prompts and settings from beside the running script, so the copy reads its own. The timer then runs what the user installed, from the user's checkout when they ran `install`, and not whatever branch that checkout is on later, nor anything in the runner's clone, which the agent can edit. Running `install` again updates the copy.
 
 ### The units
 

@@ -16,6 +16,7 @@ A mobile app (Expo / React Native, for Android now and iPhone later) with its ow
 ## Requirements
 
 - Node 24+ on the development machine
+- [ShellCheck](https://www.shellcheck.net/) **0.11.0**, which every commit runs. On Ubuntu 26.04: `sudo apt install shellcheck && sudo apt-mark hold shellcheck` (the hold keeps an upgrade from moving it; see "ShellCheck" in [docs/devops.md](docs/devops.md))
 - An Android phone on the **same Wi-Fi** as the development machine
 
 ## After cloning
@@ -91,19 +92,19 @@ PRs are squash-merged, so the **PR title** becomes the commit on `main` and the 
 
 ## Checks before committing
 
-The checks run automatically. A [husky](https://typicode.github.io/husky/) `pre-commit` hook (`.husky/pre-commit`) runs `npm run check` for each part of the repo that has staged changes, and a failing check stops the commit:
+The checks run automatically. A [husky](https://typicode.github.io/husky/) `pre-commit` hook (`.husky/pre-commit`) runs ShellCheck on every commit, then `npm run check` for each part of the repo that has staged changes, and a failing check stops the commit:
 
 | Staged changes in | Runs | Which is |
 |---|---|---|
+| anything | `bash scripts/lint-shell.sh` | ShellCheck on every shell script, wherever it is, about two seconds |
 | `server/` | `npm --prefix server run check` | `typecheck`, then `test` |
 | `app/` | `npm --prefix app run check` | `typegen`, then `lint`, then `typecheck` |
-| `scripts/` | `npm run test:scripts` (at the root, with the root's `node_modules`) | the runner's tests, about two minutes |
-| anything else (docs, root files) | nothing | |
+| `scripts/` | `npm run test:scripts` (at the root, with the root's `node_modules`) | the tests of the ticket script, the runner, and `lint-shell.sh`, about three minutes |
 
 To run every check by hand: `npm run check` from the repo root.
 
 Notes:
-- The checks run against **what's staged**, not your working tree. The hook exports the index to a temporary directory with `git checkout-index`, links in each part's installed `node_modules`, and runs `check` there. Nothing else comes from the working tree. Unstaged edits can't make a check pass or fail, and your working tree and index aren't touched.
+- The checks run against **what's staged**, not your working tree. The hook exports the tree being committed to a temporary directory (`git write-tree`, then `git read-tree` and `git checkout-index` through an index of its own), links in each part's installed `node_modules`, and runs `check` there. Nothing else comes from the working tree. Unstaged edits can't make a check pass or fail, and your working tree and index aren't touched.
 - `typegen` (`app/scripts/generate-types.mjs`) writes the files `expo start` normally generates: `expo-env.d.ts`, and Expo Router's typed routes in `.expo/types/router.d.ts`. Both are git-ignored, so they're rebuilt from the files being checked. A staged route rename or deletion is then caught by the typecheck, and the check works on a fresh clone, or in CI, without running `expo start` first. It calls an internal `@expo/cli` function, so an Expo upgrade may break it. If it does, it fails loudly.
 - Staged changes are detected with `git diff --cached --quiet -- server/` (and `app/`), so file names with unusual characters are handled.
 - If a part's `node_modules` is missing, the hook stops and tells you to run `npm --prefix <part> install`.

@@ -32,7 +32,7 @@ Containers use **podman**, not Docker.
 ## Verify
 
 ```bash
-npm run check                # everything: the server's typecheck + tests, then the app's typegen + lint + typecheck
+npm run check                # everything: ShellCheck, the server's typecheck + tests, the app's typegen + lint + typecheck, then the scripts' tests
 npm --prefix server run check
 npm --prefix app run check
 ```
@@ -45,7 +45,7 @@ VALKEY_URL=redis://127.0.0.1:6379/0 npm --prefix server test
 podman stop test01-valkey
 ```
 
-The `pre-commit` hook runs the matching `check` on the staged content of each part you changed. The `commit-msg` hook runs commitlint. Don't bypass them with `--no-verify`. If a hook fails, fix the cause. CI runs the same checks on every PR, plus actionlint is worth running (`podman run --rm -v "$PWD":/repo:ro -w /repo docker.io/rhysd/actionlint:latest`) before pushing workflow changes.
+The `pre-commit` hook runs ShellCheck on every commit, then the matching `check` on the staged content of each part you changed. In shell scripts, don't start a comment with the word `shellcheck` (`# shellcheck: …`) unless it's a directive: ShellCheck parses it as one and fails. The `commit-msg` hook runs commitlint. Don't bypass them with `--no-verify`. If a hook fails, fix the cause. CI runs the same checks on every PR, plus actionlint is worth running (`podman run --rm -v "$PWD":/repo:ro -w /repo docker.io/rhysd/actionlint:latest`) before pushing workflow changes.
 
 ## Rules
 
