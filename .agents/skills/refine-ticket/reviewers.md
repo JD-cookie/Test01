@@ -77,3 +77,5 @@ One row per reviewer per round. **Kept** findings were fixed in the doc or turne
 | 2026-11-29 | Check the shell scripts with ShellCheck | 8 | opencode | ollama-cloud/glm-5.3 | 1 | 1 | 0 |
 | 2026-11-29 | Ask Qodo once per PR | 1 | Codex | gpt-6.2-sol | 8 | 1 | 0 |
 | 2026-11-29 | Ask Qodo once per PR | 1 | opencode | ollama-cloud/deepseek-v4-pro | 6 | 0 | 0 |
+| 2026-11-29 | Ask Qodo once per PR | 2 | Codex | gpt-6.2-sol | 6 | 1 | 0 |
+| 2026-11-29 | Ask Qodo once per PR | 2 | opencode | ollama-cloud/deepseek-v4-pro | 0 | 0 | 0 |
