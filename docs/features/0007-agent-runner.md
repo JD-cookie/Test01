@@ -42,7 +42,7 @@ What doesn't change:
 For the user:
 1. Once per machine: `scripts/agent-run.sh check` checks the tools, ShellCheck's version, the sandbox, and the App's key, and makes a token, without changing anything.
 2. Mark a ticket `ready` as usual, then run `scripts/agent-run.sh` in the user's checkout. It claims the ticket and builds it in its own clone. A build can take a few hours at most: three agent tries of up to 45 minutes, and their checks.
-3. Follow it on GitHub: its PR carries the label `agent-run`, and comes from `jd-cookie-agent[bot]`. Once its CI is green, ask Qodo for a review with a `/agentic_review` comment, and take it through the review as for any PR ("Code review" in [docs/devops.md](../devops.md)). Qodo doesn't review a PR on its own, and the runner doesn't ask yet: [the review step](../backlog/agent-review-rounds.md) will.
+3. Follow it on GitHub: its PR carries the label `agent-run`, and comes from `jd-cookie-agent[bot]`. Once its CI is green and its branch is up to date with `main`, ask Qodo for a review with a `/agentic_review` comment, and take it through the review as for any PR ("Code review" in [docs/devops.md](../devops.md)). Qodo doesn't review a PR on its own, and the runner doesn't ask yet: [the review step](../backlog/agent-review-rounds.md) will.
 4. If it stops for help, its PR is a draft with the label `needs-help`, and its description says why. Fix what's needed by hand, then mark it ready for review.
 5. Merge, or close the PR, as for any PR. A later run, by hand, then builds the next `ready` ticket.
 

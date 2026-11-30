@@ -96,22 +96,32 @@ Qodo doesn't review a PR on its own: the repo's `.pr_agent.toml` turns its autom
 Only the agent that holds the ticket's claim asks on its PR, so two sessions never ask at once on one PR.
 
 What the steps below mean by:
-- **A request:** an issue comment on the PR, by anyone, whose body is `/agentic_review` once leading and trailing white space is trimmed. Count the requests from the PR itself, never from memory, so a session that resumes, or a post whose result was lost, can't ask twice:
+- **A request:** an issue comment on the PR whose body, after any leading white space, starts with the command `/agentic_review`, alone or followed by white space (options, or other text). Count the requests from the PR itself, never from memory, so a session that resumes, or a post whose result was lost, can't ask twice:
 
   ```sh
   gh api --paginate "repos/JD-cookie/Test01/issues/<n>/comments?per_page=100" \
-    --jq '.[] | select(.body | gsub("^\\s+|\\s+$"; "") == "/agentic_review") | "\(.id) \(.created_at)"'
+    --jq '.[] | select(.body | test("^\\s*/agentic_review(\\s|$)")) | "\(.id) \(.created_at) \(.user.login)"'
   ```
 
-  One line per request: its comment id and time. If the command fails, the count failed: tell the user, and don't post. You post at most two. Others may post more: a third or later request is handled like any other (its window, its answer, its findings); tell the user about it, and post nothing more.
+  One line per request: its comment id, time, and author. If the command fails, the count failed: tell the user, and don't post. A request recorded in the Delivery and review section still counts if its comment has since been deleted or edited: the requests are those recorded there plus those on the PR that aren't. You post at most two, through `gh` as `JD-cookie`. A request from any other login (the repo is public) costs a review too: tell the user about it, and post nothing until they decide whether it counts toward the two. A third or later request is handled like any other (its window, its answer, its findings); tell the user about it, and post nothing more.
 - **A request's window:** from its `created_at` to the next request's `created_at`, or to now for the latest. Each of Qodo's results (all by `qodo-code-review[bot]`) belongs to the request whose window it falls in, so one result never answers two requests.
-- **Qodo's answer to a request:** the first of Qodo's results in its window. That's either its issue comment whose body contains `<h3>Code Review by Qodo</h3>` and the marker `<!-- https://github.com/JD-cookie/Test01/commit/<sha> -->`, updated in the window (`updated_at`), or a skip or a notice posted in it. The marker names the commit Qodo reviewed, whatever the head was when the request was made: that's **the reviewed commit**. Qodo's other comment, `<h3>PR Summary by Qodo</h3>`, names a commit too, and isn't an answer.
+- **Qodo's answer to a request:** the first of Qodo's results in its window. That's either its issue comment whose body contains `<h3>Code Review by Qodo</h3>` and the marker `<!-- https://github.com/JD-cookie/Test01/commit/<sha> -->`, updated in the window (`updated_at`), or a skip or a notice posted in it. The marker names the commit Qodo reviewed, whatever the head was when the request was made: that's **the reviewed commit**. Qodo's other comment, `<h3>PR Summary by Qodo</h3>`, names a commit too, and isn't an answer. Qodo also edits its one review comment without a new review (a ticked checkbox, a dismissed finding, its own "Resolved" marks), which moves `updated_at`. So the comment is a new answer only if its marker names a commit not already recorded as reviewed in the Delivery and review section; one whose marker names a recorded commit is an edit, not an answer. (A request made with no new commit can only get a review of a recorded commit: tell the user.) A request recorded as answered stays answered, however its comment's `updated_at` moves later.
 - **Qodo's findings,** for one answer: the review comment's numbered findings (read it whole, with its "Resolved" and "New" marks), the inline review comments (`gh api --paginate "repos/JD-cookie/Test01/pulls/<n>/comments?per_page=100"`, `updated_at` in the window), and the review bodies (`…/pulls/<n>/reviews`, `submitted_at` in the window: a review's `updated_at` is `null`). "No findings" means none in any of the three.
 - **A skip or a notice:** a Qodo comment that says no review is coming: "Qodo did not complete this review — the change was judged trivial", a `<!-- qodo:billing-blocked -->` comment, or "reviews are paused".
 - **Overlapping requests:** a request whose window ended, because a later request came, with no answer in it, and none listed for it in the Delivery and review section. Either two requests were posted before Qodo answered the first, or Qodo has since replaced the first answer (it updates its one review comment in place). Which findings answer which request can't be told: tell the user, with the requests' times and Qodo's comments, and post nothing until they decide.
-- **What's been handled** is in the ticket doc's Delivery and review section, committed with each fix: each of Qodo's results, by its comment or review id and its time, with the id of the request whose window it fell in (read from a request list fetched after the result was, so a request posted in between isn't missed), what was done about each finding, and each decision of the user's (a skip, a notice, no answer, overlapping requests). A result not listed there isn't handled yet.
+- **What's been handled** is in the ticket doc's Delivery and review section, committed with each fix: each request, by its id, time, and author; each of Qodo's results, by its comment or review id and its time, with the reviewed commit its marker names (for an answer), and the id of the request whose window it fell in (read from a request list fetched after the result was, so a request posted in between isn't missed), what was done about each finding, and each decision of the user's (a skip, a notice, no answer, overlapping requests). A result not listed there isn't handled yet. Step 4 takes the reviewed commit from there, not from the live comment, which Qodo rewrites in place.
 - **Ready for Qodo:** all of these:
-  - CI is done and green on the PR's head. `gh pr view <n> --json headRefOid,statusCheckRollup --jq '.statusCheckRollup[] | "\(.name) \(.status) \(.conclusion)"'` lists at least the four jobs `server`, `app`, `scripts`, and `pr-title` (an empty or partial list isn't done), and every line it prints, those four and any job the PR itself adds, is `COMPLETED SUCCESS`. A job that hasn't reported yet, or is still `IN_PROGRESS` or `QUEUED`, means CI isn't done; any other conclusion (`FAILURE`, `CANCELLED`, `SKIPPED`) means it isn't green.
+  - CI is done and green on the PR's head:
+
+    ```sh
+    gh pr view <n> --json statusCheckRollup --jq '.statusCheckRollup
+      | map(if .__typename == "CheckRun"
+            then {k: "\(.workflowName)/\(.name)", t: (.startedAt // ""), s: "\(.status) \(.conclusion)"}
+            else {k: .context, t: (.startedAt // ""), s: "COMPLETED \(.state)"} end)
+      | group_by(.k) | map(max_by(.t)) | .[] | "\(.k) \(.s)"'
+    ```
+
+    It lists at least the four jobs `CI/server`, `CI/app`, `CI/scripts`, and `PR title/pr-title` (an empty or partial list isn't done), and every line it prints, those four and any job the PR itself adds, is `COMPLETED SUCCESS`. A job run more than once on the head counts by its latest run (editing the PR reruns `pr-title`, cancelling the run in progress), and a commit status from an integration counts as `COMPLETED <its state>`. A job that hasn't reported yet, or is still `IN_PROGRESS` or `QUEUED` (`PENDING` for a status), means CI isn't done; any other result (`FAILURE`, `CANCELLED`, `SKIPPED`, `ERROR`) means it isn't green.
   - The branch is up to date with `main`: `git merge-base --is-ancestor origin/main HEAD` after `git fetch origin`.
   - Step 3's agent review is done: it exited 0 and its findings are fixed or answered, or it failed twice and the PR's body says so, or it exited 3 (nothing to review).
 
@@ -133,7 +143,9 @@ The steps:
    - **No findings:** go on to the Delivery and review section.
 4. **Ask once more, only if code changed after the review,** and only after the first request. If code outside `docs/` changed since the reviewed commit, whether it fixes Qodo's findings or not (a CI fix, a later change: code Qodo hasn't seen), count the requests again (as in 1) right before posting, and ask as in 2 only if there's still just one, once the PR is ready for Qodo again. Then handle the answer as in 3. If someone else has posted the second already, it's the second: handle its answer as in 3, and don't post. That's the last: never a third request. The second review's findings are fixed or answered, and their fixes aren't reviewed by Qodo again.
 
-   What a merge of `main` brings doesn't count: it was reviewed in its own PRs. The test compares the PR's head with what the reviewed commit would be with the same `main` in it, Git's own merge (`git merge-tree --write-tree`, Git 2.38 or later) of the reviewed commit and the newest `main` commit the head contains. Any difference outside `docs/` is code Qodo hasn't seen: a fix, a merged topic branch, code written to resolve a conflict. Run it from the repo root, on the branch:
+   What a merge of `main` brings doesn't count: it was reviewed in its own PRs. The test compares the PR's head with what the reviewed commit would be with the same `main` in it, Git's own merge (`git merge-tree --write-tree`, Git 2.38 or later) of the reviewed commit and the newest `main` commit the head contains. Any difference outside `docs/` is code Qodo hasn't seen: a fix, a merged topic branch, code written to resolve a conflict.
+
+   Run it from the repo root, on the branch, at the PR's head: after `git fetch origin`, `gh pr view <n> --json headRefOid --jq .headRefOid` must equal `git rev-parse HEAD`. If someone else pushed to the branch, bring that in first (`git merge --ff-only origin/<branch>`), and if that fails, tell the user. `r` is the newest reviewed commit recorded in the Delivery and review section:
 
    ```sh
    r=<reviewed sha>
@@ -141,16 +153,22 @@ The steps:
      git fetch -q origin || exit 2
      git cat-file -e "$r^{commit}" 2>/dev/null || exit 2
      base=$(git merge-base HEAD origin/main) || exit 2
-     tree=$(git merge-tree --write-tree --no-messages "$r" "$base"); st=$?
-     [ "$st" -eq 1 ] && exit 0
-     [ "$st" -eq 0 ] || exit 2
+     out=$(git merge-tree --write-tree --no-messages --name-only "$r" "$base"); st=$?
+     [ "$st" -eq 0 ] || [ "$st" -eq 1 ] || exit 2
+     tree=$(printf '%s\n' "$out" | head -n 1)
+     [ -n "$tree" ] || exit 2
+     if [ "$st" -eq 1 ]; then
+       names=$(printf '%s\n' "$out" | tail -n +2)
+       [ -n "$names" ] || exit 0
+       printf '%s\n' "$names" | grep -qv '^docs/' && exit 0
+     fi
      git diff --quiet "$tree" HEAD -- . ':!docs/'
      case $? in 0) exit 1 ;; 1) exit 0 ;; *) exit 2 ;; esac
    )
    ```
 
-   It exits 0 when there's code to ask about, 1 when there isn't, and 2 when the test itself failed (a fetch, a missing commit): then tell the user, and don't post. When Git's own merge of the reviewed commit and `main` conflicts, `git merge-tree` exits 1, and the test asks without comparing trees, even if the branch's own merges went cleanly or kept its side: that asks once more than strictly needed, the safe way, and never lets code through unseen. (`merge-tree` also exits 1 for a commit it can't find, so the test checks `$r` first.) The subshell keeps `exit` from closing your shell.
-5. **Before handing the PR back for the merge,** and after every later push (a CI fix, the user's comments, a merge of `main`), count the requests again and go through every request, oldest first, as in 3: a result not handled yet is handled, a late answer included; a closed window with no answer is overlapping requests; and the latest request, with no answer yet, is waited for as in 3, whoever posted it. Then, if only one request has been made and no decision of the user's (a skip, a notice, no answer) stopped the asking, run 4's test again against the PR's head: code changed after the review gets the second request then, so it isn't merged unseen. After the second request, later code changes aren't reviewed by Qodo; the Delivery and review section names them.
+   It exits 0 when there's code to ask about, 1 when there isn't, and 2 when the test itself failed (a fetch, a missing commit): then tell the user, and don't post. When Git's own merge of the reviewed commit and `main` conflicts, `git merge-tree` exits 1 and lists the conflicted paths after the tree. A conflict in any path outside `docs/` asks without comparing trees, even if the branch's own merges went cleanly or kept its side: that asks once more than strictly needed, the safe way, and never lets code through unseen. A conflict only in `docs/` (the shared tables, most often) is left out like any other docs change, and the rest of the tree is compared. (`merge-tree` also exits 1 for a commit it can't find, so the test checks `$r` first.) The subshell keeps `exit` from closing your shell.
+5. **Before handing the PR back for the merge,** and after every later push (a CI fix, the user's comments, a merge of `main`), count the requests again and go through every request, oldest first, as in 3: a result not handled yet is handled, a late answer included; a closed window with no answer is overlapping requests; and the latest request, with no answer yet, is waited for as in 3, whoever posted it. A request the user has already decided about (a skip, a notice, no answer) isn't taken to them again: only a late answer to it is looked for. Then, if only one request has been made and no decision of the user's stopped the asking, run 4's test again against the PR's head: code changed after the review gets the second request then, so it isn't merged unseen. After the second request, later code changes aren't reviewed by Qodo; the Delivery and review section names them.
 
 ### The rest of the review
 
