@@ -1,6 +1,6 @@
 # Ask Qodo once per PR
 
-Status: **designed**. When the user marks it `ready`, it gets a number and this doc is renamed `NNNN-qodo-once-per-pr.md`. In the PR that builds it, it moves to `docs/tickets/` (ticket 0006's layout).
+Status: ready (2026-11-30), as ticket 0012. In the PR that builds it, it moves to `docs/tickets/` (ticket 0006's layout).
 
 From [the research on cheaper reviews](review-tools-research.md), item 3. It was blocked by ticket 0010, "Agent reviews of a PR on our subscriptions", which is built ([docs/features/0010-agent-pr-reviews.md](../features/0010-agent-pr-reviews.md)).
 
@@ -118,7 +118,7 @@ Only the agent that holds the ticket's claim asks on its PR, so two sessions nev
 
 ## Tasks for the user
 
-1. **Don't run the runner** (`scripts/agent-run.sh`) from the ready PR's merge until the building session has claimed this ticket by name (`scripts/ticket.sh claim NNNN-qodo-once-per-pr <agent>`): the runner would claim it, and can't do check 6. The builder checks the claim is the session's: after `git fetch`, `git log -1 --format=%B origin/NNNN-qodo-once-per-pr` ends with `Claimed-By: <the session's agent name>`.
+1. **Don't run the runner** (`scripts/agent-run.sh`) from the ready PR's merge until the building session has claimed this ticket by name (`scripts/ticket.sh claim 0012-qodo-once-per-pr <agent>`): the runner would claim it, and can't do check 6. The builder checks the claim is the session's: after `git fetch`, `git log -1 --format=%B origin/0012-qodo-once-per-pr` ends with `Claimed-By: <the session's agent name>`.
 2. **Nothing in the portal before the merge:** the trigger is in the repo (Q1).
 3. **After the merge, only if check 7 shows that Qodo still reviews a PR on its own** (on open or on a push): in the Qodo portal, Workflow tab → "Code review trigger" → "Manual only", and "Review every push" off. The builder of the PR after that checks it there, with check 7's windows, and writes the result in `STATUS.md`.
 
@@ -246,6 +246,7 @@ Refined 2026-11-29 and 2026-11-30 by Claude Code (claude-opus-5-5), in 8 review 
   - Codex 5 (blocking): a request during check 6's or 7's observation would be misread. Done: fixed, such a window is inconclusive and observed again.
   - Dropped: 0.
   - Then: none of the findings showed code merging unseen or a request spent unnoticed, so by the user's rule the refinement went to approval with round 8's fixes unreviewed.
+- **Approved by the user:** 2026-11-30
 
 ## Decisions made for this ticket
 
