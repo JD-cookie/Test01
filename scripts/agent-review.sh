@@ -93,6 +93,20 @@ mkdir "$candidate" 2>/dev/null || setup_failed "couldn't make the run folder $ca
 run=$candidate
 clone=$run/repo
 
+# Interrupted from here on: stop the reviewers (each stops its own child, see review), remove the
+# clone, and exit. Set before the clone, so an interrupt during setup cleans up too.
+# shellcheck disable=SC2329 # called from the traps below
+interrupted() { # interrupted <signal> <status>
+  local j
+  for j in $(jobs -p); do kill -TERM "$j" 2>/dev/null; done
+  wait
+  rm -rf "$clone"
+  say "interrupted ($1): the reviewers were stopped, and the clone removed; the reports so far are in $run"
+  exit "$2"
+}
+trap 'interrupted INT 130' INT
+trap 'interrupted TERM 143' TERM
+
 # ---- 3. The clone ---------------------------------------------------------------------------
 
 git clone -q --no-local --no-checkout . "$clone" 2>"$run/clone.err" ||
@@ -132,23 +146,10 @@ hash_files() {
 list_entries() {
   (cd "$clone" && find . ! -path ./.git/index -printf '%y %m %p -> %l\0' | LC_ALL=C sort -z) >"$1"
 }
-st "$clone" >"$run/clone.before"
-st "$checkout" >"$run/checkout.before"
+st "$clone" >"$run/clone.before" || setup_failed "git status failed in the clone"
+st "$checkout" >"$run/checkout.before" || setup_failed "git status failed in the checkout"
 hash_files "$run/files.before" || setup_failed "couldn't read the clone's files"
 list_entries "$run/entries.before" || setup_failed "couldn't list the clone's files"
-
-# Interrupted from here on: stop the reviewers, remove the clone, and exit.
-# shellcheck disable=SC2329 # called from the traps below
-interrupted() { # interrupted <signal> <status>
-  local f
-  for f in "$run"/*.pid; do [ -e "$f" ] && kill -TERM "$(cat "$f")" 2>/dev/null; done
-  wait
-  rm -rf "$clone"
-  say "interrupted ($1): the reviewers were stopped, and the clone removed; the reports so far are in $run"
-  exit "$2"
-}
-trap 'interrupted INT 130' INT
-trap 'interrupted TERM 143' TERM
 
 # ---- 6. The policy opencode will really use ----------------------------------------------------
 
@@ -179,9 +180,11 @@ git -C "$clone" diff "$base" "$head" >"$run/diff.patch" 2>"$run/clone.err" ||
 # ---- 8. The reviewers -----------------------------------------------------------------------
 
 # review <name>: runs one reviewer from the clone, with its time limit, and records its status.
-# The reviewer's timeout process id is in <name>.pid while it runs, for an interrupt.
+# On TERM (from an interrupt), it stops its own child first, whether or not $! is known yet.
 review() {
   local n=$1 rc=0 t0 t1 pid
+  # shellcheck disable=SC2154 # $BASHPID is bash's, the subshell's own pid
+  trap 'pkill -TERM -P "$BASHPID" 2>/dev/null; exit 143' TERM
   local cmd=()
   case $n in
     codex)
@@ -199,9 +202,7 @@ review() {
   t0=$(date +%s)
   (cd "$clone" && exec "${cmd[@]}") </dev/null >"$run/$n.out" 2>"$run/$n.err" &
   pid=$!
-  echo "$pid" >"$run/$n.pid"
   wait "$pid" || rc=$?
-  rm -f "$run/$n.pid"
   t1=$(date +%s)
   case $rc in
     0) echo finished ;;
@@ -232,7 +233,8 @@ trap - INT TERM
 # ---- 9. After -------------------------------------------------------------------------------
 
 writes=()
-hash_files "$run/files.after"
+# A check that can't run is a failed check, not a clean one.
+hash_files "$run/files.after" || writes+=("clone: couldn't hash its files afterwards")
 # Each record is "<64 hex digits>  ./<path>".
 declare -A before_hash=() after_hash=()
 while IFS= read -r -d '' line; do before_hash[${line:66}]=${line:0:64}; done <"$run/files.before"
@@ -243,19 +245,26 @@ done
 for f in "${!before_hash[@]}"; do
   [ -n "${after_hash[$f]+x}" ] || writes+=("clone: ${f#./} was deleted")
 done
-list_entries "$run/entries.after"
-while IFS= read -r -d '' e; do
-  writes+=("clone: new or changed entry: $e")
-done < <(LC_ALL=C comm -z -13 "$run/entries.before" "$run/entries.after")
-st "$clone" >"$run/clone.after"
-if ! cmp -s "$run/clone.before" "$run/clone.after"; then
+if list_entries "$run/entries.after"; then
+  while IFS= read -r -d '' e; do
+    writes+=("clone: new or changed entry: $e")
+  done < <(LC_ALL=C comm -z -13 "$run/entries.before" "$run/entries.after")
+  while IFS= read -r -d '' e; do
+    writes+=("clone: removed or changed entry: $e")
+  done < <(LC_ALL=C comm -z -23 "$run/entries.before" "$run/entries.after")
+else
+  writes+=("clone: couldn't list its files afterwards")
+fi
+if ! st "$clone" >"$run/clone.after"; then
+  writes+=("clone: git status failed afterwards")
+elif ! cmp -s "$run/clone.before" "$run/clone.after"; then
   writes+=("clone: git status changed: $(diff "$run/clone.before" "$run/clone.after" | sed -n 's/^[<>] //p' | tr '\n' ' ')")
 fi
 [ "$(sha256sum <"$run/policy.json")" = "$policy_hash" ] || writes+=("run folder: policy.json changed")
 
 moved=
 now=$(git -C "$checkout" rev-parse -q --verify HEAD 2>/dev/null || echo none)
-st "$checkout" >"$run/checkout.after"
+st "$checkout" >"$run/checkout.after" || writes+=("checkout: git status failed afterwards")
 if [ "$now" = "$head" ]; then
   if ! cmp -s "$run/checkout.before" "$run/checkout.after"; then
     writes+=("checkout: git status changed: $(diff "$run/checkout.before" "$run/checkout.after" | sed -n 's/^[<>] //p' | tr '\n' ' ')")

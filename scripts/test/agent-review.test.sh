@@ -182,7 +182,10 @@ review() {
 }
 run_dir() { find "$T/state/agent-review" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1; }
 called() { [ -d "$T/calls/$1" ]; }
-no_reviewer_called() { ! called codex && ! called claude && ! called "${OC_NAMES[0]}"; }
+no_reviewer_called() { # no reviewer at all: codex, claude, or any opencode model
+  local n
+  for n in codex claude "${OC_NAMES[@]}"; do ! called "$n" || return 1; done
+}
 args_of() { cat "$T/calls/$1/args"; }
 has_arg() { grep -qxF -- "$2" "$T/calls/$1/args"; }
 arg_after() { awk -v k="$2" 'p { print; exit } $0 == k { p = 1 }' "$T/calls/$1/args"; }
@@ -480,6 +483,23 @@ expect "interrupted: exit 143 (was $rc)" [ "$rc" -eq 143 ]
 expect "interrupted: the message" out_has "interrupted (TERM)"
 expect "interrupted: the clone is gone" [ ! -e "$(run_dir)/repo" ]
 expect "interrupted: the reviewer was stopped" bash -c "! kill -0 \$(cat '$T/codex.pid') 2>/dev/null"
+# Interrupted during setup, while it clones: the run folder's clone is removed too.
+setup
+# bash runs the trap when the command it's waiting on ends, so the clone's own step finishes first.
+act git-clone <<'EOF'
+touch "$STUB_T/cloning"
+sleep 2
+EOF
+rc=0
+(cd "$T/w" && exec env PATH="$T/gitwrap:$PATHS" bash "$script") >"$T/out" 2>&1 &
+p=$!
+for _ in $(seq 100); do [ -e "$T/cloning" ] && break; sleep 0.1; done
+kill -TERM "$p"
+wait "$p" || rc=$?
+expect "interrupted while cloning: exit 143 (was $rc)" [ "$rc" -eq 143 ]
+expect "interrupted while cloning: the message" out_has "interrupted (TERM)"
+expect "interrupted while cloning: no clone left" [ ! -e "$(run_dir)/repo" ]
+expect "interrupted while cloning: no reviewer" no_reviewer_called
 result 6 "failures: a failed reviewer and a timed-out one don't stop the others"
 
 # ---- 7. Writes are caught ---------------------------------------------------------------------
@@ -503,6 +523,7 @@ write_case "a new opencode.json in the clone" codex 'echo "{}" >opencode.json' "
 write_case "the run folder's policy edited" opencode-run 'echo >>"$OPENCODE_CONFIG"' "policy.json changed"
 write_case "a new symlink in the clone's .git" codex 'ln -s /tmp .git/hooks/pre-commit' "new or changed entry: l"
 write_case "a chmod in the clone's .git" codex 'chmod +x .git/HEAD' "new or changed entry: f"
+write_case "an empty folder removed from the clone's .git" codex 'rmdir .git/refs/tags' "removed or changed entry: d"
 write_case "the clone's .git/config deleted" codex 'rm .git/config' ".git/config was deleted"
 write_case "opencode's policy check writes in the clone" opencode-debug 'touch probe.txt' "probe.txt"
 # shellcheck disable=SC2016 # expanded by the stub, which knows the checkout
