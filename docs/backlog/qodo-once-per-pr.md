@@ -8,7 +8,7 @@ From [the research on cheaper reviews](review-tools-research.md), item 3. It was
 
 **Today:** Qodo reviews a PR when it opens and again on every push ("Review every push", on by default). Each fix pushed for one of its findings starts another review, so the PRs with the most rounds cost the most: PR #22 was reviewed 9 times, and PR #29 (ticket 0010) about 7. Qodo is paid now, and the pace of PRs will grow as the runner takes over. Ticket 0010 added a review by our own agents before the PR opens, on the subscriptions already paid for, so most obvious problems are found before Qodo sees the PR.
 
-**Wanted:** Qodo reviews a PR only when asked, with a `/agentic_review` comment, and the agent that builds a ticket asks once, at the end: after our agents' review is checked and its findings fixed, and CI is green. Qodo's findings get one round of fixes, and Qodo is asked one more, last time only when those fixes changed code outside `docs/` (Q3). So a PR gets one Qodo review, or two at most, instead of one per push.
+**Wanted:** Qodo reviews a PR only when asked, with a `/agentic_review` comment, and the agent that builds a ticket asks once, at the end: after our agents' review is checked and its findings fixed, and CI is green. Qodo's findings get one round of fixes, and Qodo is asked one more, last time only when the branch's own commits changed code outside `docs/` after its review, fixes or not (Q3). So a PR gets one Qodo review, or two at most, instead of one per push.
 
 It's for the user: the same Qodo review on each PR, for a fraction of the reviews.
 
@@ -143,10 +143,10 @@ Only the agent that holds the ticket's claim asks on its PR, so two sessions nev
 
 Refined 2026-11-29 by Claude Code (claude-opus-5-5).
 
-- **Goal, restated:** Qodo reviews every push today, so the PRs with the most fix rounds cost the most. Turn its automatic review off in the repo, and have whoever opens a PR ask for one review with a `/agentic_review` comment once it's ready (our agents' review done, CI green), with one more, last request only after code fixes.
+- **Goal, restated:** Qodo reviews every push today, so the PRs with the most fix rounds cost the most. Turn its automatic review off in the repo, and have whoever opens a PR ask for one review with a `/agentic_review` comment once it's ready (our agents' review done, CI green), with one more, last request only when code changed after the review.
 - **Is it needed:** not built: no `.pr_agent.toml` and no `/agentic_review` anywhere in the repo, the skills, or the scripts (`grep -rn`). Overlaps: ticket 0009's redesign (PR #24, held open) builds on it; it doesn't repeat it. Not dropped before (the backlog's history). Its blocker, 0010, is built.
 - **Definition of Ready:** 1 pass (today's and the wanted behavior, and what doesn't change). 2 pass. 3 pass (out-of-scope list; the runner's part is 0009's). 4 pass (one config file, two skill steps, docs). 5 pass after rounds 1 and 2 (the exact file, comment, count command, marker, CI predicate, and test). 6 pass (no task before the merge; the portal fallback, with when and how it's checked). 7 pass after round 1 (checks 1 to 7, the last two on real PRs). 8 pass (rule 3). 9 pass (who can ask, failures, known gaps). 10 pass: Q1 to Q7 answered on 2026-11-29.
-- **Questions and answers** (2026-11-29, the user's "Yes" to each recommendation): Q1 the trigger in `.pr_agent.toml` → yes. Q2 ask when ready for Qodo → yes. Q3 one more, last request only after code fixes → yes, (b). Q4 the runner's PRs asked for by the user, by hand, until 0009 → yes. Q5 ready PRs don't ask → yes. Q6 a skip or a notice goes to the user → yes. Q7 other PRs, whoever opens it asks → yes.
+- **Questions and answers** (2026-11-29, the user's "Yes" to each recommendation): Q1 the trigger in `.pr_agent.toml` → yes. Q2 ask when ready for Qodo → yes. Q3 one more, last request only after code fixes → yes; restated on 2026-11-30 after round 4 (any code change after the review, fixes or not) → yes. Q4 the runner's PRs asked for by the user, by hand, until 0009 → yes. Q5 ready PRs don't ask → yes. Q6 a skip or a notice goes to the user → yes. Q7 other PRs, whoever opens it asks → yes.
 - **Review round 1:** Codex (gpt-6.2-sol) and opencode (ollama-cloud/deepseek-v4-pro).
   - Restatements: both match.
   - Codex 1 (blocking): "ready for Qodo" required our agents' review, which `next-ticket` lets fail twice and the runner skips. Done: fixed, the readiness rule per kind of PR (Concepts, "Other PRs").
@@ -196,7 +196,7 @@ Refined 2026-11-29 by Claude Code (claude-opus-5-5).
   - Codex 3 (blocking): a merge of a topic branch that isn't on `main` brought code the test didn't see. Done: fixed, such a merge always counts (probed: a topic-branch merge says ask; the same merge once the topic is on `main` doesn't), with a case in check 3.
   - Codex 4 (blocking): a restart could post again after an uncertain post. Done: answered: GitHub creates the comment before `gh` returns, and a resumed session starts after the old one ended, so its count sees any post the old one made; written in "Failure modes".
   - Codex 5 (blocking): someone else's second request could lead to a third. Done: fixed, a recount right before every post, and someone else's second request is the second.
-  - Codex 6 (blocking): the procedure asks again after any code change, while Q3's answer says after code fixes. Done: asked the user (Q3, restated below).
+  - Codex 6 (blocking): the procedure asks again after any code change, while Q3's answer says after code fixes. Done: asked the user, who chose any code change after the review (Q3, restated, 2026-11-30); the procedure already said so.
   - Dropped: 0.
 
 ## Decisions made for this ticket
@@ -204,7 +204,7 @@ Refined 2026-11-29 by Claude Code (claude-opus-5-5).
 All answered by the user on 2026-11-29 ("Yes" to the recommended answers):
 - **The trigger is in the repo** (Q1): `.pr_agent.toml`, versioned and reviewed in a PR, and above the portal in Qodo's precedence. No portal task, unless check 5 shows it isn't enough.
 - **Ask when the PR is ready for Qodo** (Q2): our agents' findings handled, the branch up to date with `main`, and CI green on its head. So Qodo reviews what will merge.
-- **One more, last review only after code fixes** (Q3): if the fixes for Qodo's findings change files outside `docs/`, ask once more; never a third. On PR #29, Qodo's second review found a high-severity bug in a fix; docs-only fixes aren't worth a review.
+- **One more, last review only when code changed after the review** (Q3, restated and answered on 2026-11-30): if the branch's own commits since the reviewed commit change files outside `docs/`, whether they fix Qodo's findings or not (a CI fix, a change the user asked for), ask once more; never a third. A merge of `main` doesn't count. On PR #29, Qodo's second review found a high-severity bug in a fix; docs-only changes aren't worth a review. Limiting it to fixes would need someone to sort commits into fixes and not, and would let other code merge unseen while a request is left.
 - **The runner's PRs are asked for by hand** (Q4), by the user, until ticket 0009 has the runner ask: that would need code, and Qodo's docs don't say whether it answers a bot's comment.
 - **`refine-ticket`'s ready PRs don't ask Qodo** (Q5): they're docs-only, already reviewed by two agents, and Qodo has skipped every one as trivial.
 - **A skip, a notice, or no answer goes to the user** (Q6), who decides; the agent doesn't ask again. This writes down the user's standing instruction.
