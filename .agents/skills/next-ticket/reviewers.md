@@ -22,3 +22,8 @@ A reviewer that didn't finish gets its status and no counts (leave them empty).
 
 | Date | PR | Head | Reviewer | Model | Status | Kept | Answered | Dropped | Only this one |
 |---|---|---|---|---|---|---|---|---|---|
+| 2026-11-29 | 0010-agent-pr-reviews | 567aa33 | codex | gpt-6.2-sol | finished | 5 | 0 | 0 | 4 |
+| 2026-11-29 | 0010-agent-pr-reviews | 567aa33 | claude | default | finished | 9 | 1 | 0 | 4 |
+| 2026-11-29 | 0010-agent-pr-reviews | 567aa33 | opencode-glm-5.3 | ollama-cloud/glm-5.3 | finished | 7 | 0 | 0 | 3 |
+| 2026-11-29 | 0010-agent-pr-reviews | 567aa33 | opencode-kimi-k3.1-pro | ollama-cloud/kimi-k3.1-pro | finished | 2 | 0 | 0 | 2 |
+| 2026-11-29 | 0010-agent-pr-reviews | 567aa33 | opencode-deepseek-v4-pro | ollama-cloud/deepseek-v4-pro | finished | 2 | 0 | 1 | 1 |

@@ -329,10 +329,10 @@ Deploy the server before the app because a new app may rely on new endpoints, wh
 
 `scripts/agent-review.sh` reviews a branch's commits since `main` with five agent reviewers at once, on the subscriptions already paid for: Codex, Claude Code, and opencode with each of its candidate models, read-only, in a throwaway clone. The whole design is in [features/0010-agent-pr-reviews.md](features/0010-agent-pr-reviews.md); this is how to use it.
 
-- **Running it:** commit first, then `bash scripts/agent-review.sh` from the repo root (or `--base <ref>` for a base other than `origin/main`). It takes a few minutes, prints a summary, and keeps the reports in `~/.local/state/agent-review/<time>-<pid>/`. The `next-ticket` skill runs it once per PR, before the PR opens, and says what to do on each exit.
-- **Needs:** `codex`, `claude`, and `opencode`, logged in (they're the reviewers of every refinement too), and `jq`. A CLI that's missing or at its limit is listed as `failed`, and the others go on.
+- **Running it:** commit first, then `bash scripts/agent-review.sh` from the repo root (or `--base <ref>` for a base other than `origin/main`), and leave the checkout alone while it runs. It takes a few minutes, up to about 15, prints a summary, and keeps the reports in `~/.local/state/agent-review/<time>-<pid>/`. The `next-ticket` skill runs it once per PR, before the PR opens, and says what to do on each exit.
+- **Needs:** `codex`, `claude`, and `opencode`, logged in (they're the reviewers of every refinement too), and `jq` 1.6 or later. A CLI that's missing or at its limit is listed as `failed`, and the others go on.
 - **The findings** are suggestions until checked: the agent that ran it checks each one against the code, and records per reviewer what held up in `.agents/skills/next-ticket/reviewers.md`.
-- **Exit 4 or 5** stops for you: a reviewer wrote something in the clone or your checkout (the summary names it), or `main`'s opencode permissions aren't read-only.
+- **Exit 4 or 5** stops for you: something was written in the clone or your checkout during the run (the summary names it: a reviewer, or something else that changed the checkout), or `main`'s opencode permissions aren't read-only. Ctrl+C stops the reviewers and removes the clone.
 
 ## Known gaps and caveats
 

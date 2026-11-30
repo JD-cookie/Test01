@@ -63,7 +63,7 @@ result() { # result <check number> <name>
 mapfile -t MODELS < <(sed -n '/^## opencode.s candidate models/,/^## /s/^[0-9][0-9]*\. `\([^`]*\)`.*/\1/p' \
   "$repo/.agents/skills/refine-ticket/reviewers.md")
 OC_NAMES=()
-for m in "${MODELS[@]}"; do OC_NAMES+=("opencode-${m#*/}"); done
+for m in "${MODELS[@]}"; do OC_NAMES+=("opencode-$(printf '%s' "${m#*/}" | tr -c 'A-Za-z0-9._-' -)"); done
 
 SAFE_DEBUG='[{"id":"build","permissions":[{"action":"*","resource":"*","effect":"allow"}]},
 {"id":"plan","permissions":[{"action":"*","resource":"*","effect":"allow"},{"action":"edit","resource":"*","effect":"deny"},
@@ -95,9 +95,11 @@ fi
 d=$STUB_T/calls/$name
 mkdir -p "$d"
 printf '%s\n' "$@" >"$d/args"
+echo x >>"$d/count"
 pwd -P >"$d/cwd"
 git rev-parse HEAD >"$d/head" 2>/dev/null
 git remote >"$d/remotes" 2>/dev/null
+echo "$?" >"$d/remotes.rc"
 env >"$d/env"
 if [ "${name#opencode-}" != "$name" ] && [ "$name" != opencode-debug ]; then
   prev=
@@ -193,7 +195,9 @@ setup
 review
 r=$(run_dir)
 expect "exit 0 (was $rc)" [ "$rc" -eq 0 ]
-expect "codex: once, with review" [ "$(args_of codex | head -n 1)" = review ]
+expect "codex: once, with review" [ "$(wc -l <"$T/calls/codex/count")/$(args_of codex | head -n 1)" = 1/review ]
+expect "claude: once" [ "$(wc -l <"$T/calls/claude/count")" -eq 1 ]
+expect "claude: --setting-sources user" [ "$(arg_after claude --setting-sources)" = user ]
 expect "codex: sandbox_mode read-only" has_arg codex 'sandbox_mode="read-only"'
 expect "codex: approval_policy never" has_arg codex 'approval_policy="never"'
 expect "codex: --base is the merge base" [ "$(arg_after codex --base)" = "$BASE" ]
@@ -201,10 +205,12 @@ expect "claude: -p with /code-review high <base>...<head>" [ "$(arg_after claude
 expect "claude: --effort high" [ "$(arg_after claude --effort)" = high ]
 expect "claude: --permission-mode plan" [ "$(arg_after claude --permission-mode)" = plan ]
 expect "claude: --strict-mcp-config" has_arg claude --strict-mcp-config
-expect "three opencode models in the list" [ "${#OC_NAMES[@]}" -eq 3 ]
+expect "opencode models in the list" [ "${#OC_NAMES[@]}" -ge 1 ]
 i=0
 for n in "${OC_NAMES[@]}"; do
-  expect "$n: called" called "$n"
+  expect "$n: called once" [ "$(wc -l <"$T/calls/$n/count" 2>/dev/null)" = 1 ]
+  expect "$n: OPENCODE_DISABLE_PROJECT_CONFIG=1, and OPENCODE_CONFIG outside the clone" \
+    bash -c "grep -qx 'OPENCODE_DISABLE_PROJECT_CONFIG=1' '$T/calls/$n/env' && grep -q '^OPENCODE_CONFIG=$T/state/agent-review/[^/]*/policy.json$' '$T/calls/$n/env'"
   expect "$n: run --agent plan" [ "$(args_of "$n" | head -n 1)/$(arg_after "$n" --agent)" = run/plan ]
   expect "$n: -m ${MODELS[i]}" [ "$(arg_after "$n" -m)" = "${MODELS[i]}" ]
   expect "$n: --standalone" has_arg "$n" --standalone
@@ -217,7 +223,7 @@ for n in codex claude "${OC_NAMES[@]}" opencode-debug; do
   expect "$n: no GH_TOKEN or GITHUB_TOKEN" bash -c "! grep -qE '^(GH_TOKEN|GITHUB_TOKEN)=' '$T/calls/$n/env'"
 done
 expect "the summary names the base and the head" bash -c "grep -qx 'Base: $BASE' '$r/summary.md' && grep -qx 'Head: $HEAD_SHA' '$r/summary.md'"
-expect "the summary lists all five as finished" [ "$(grep -c '| finished |' "$r/summary.md")" -eq 5 ]
+expect "the summary lists every reviewer as finished" [ "$(grep -c '| finished |' "$r/summary.md")" -eq $((2 + ${#OC_NAMES[@]})) ]
 expect "the summary has codex's model" summary_has "| codex | gpt-test | finished |"
 expect "the summary has claude's model as default" summary_has "| claude | default | finished |"
 expect "the summary has each opencode model" summary_has "| ${OC_NAMES[0]} | ${MODELS[0]} | finished |"
@@ -241,16 +247,16 @@ EOF
 review
 expect "moved before the reviewers: exit 6 (was $rc)" [ "$rc" -eq 6 ]
 expect "moved before the reviewers: the summary names the first head" summary_has "Head: $first"
-# origin/main ahead of the branch at the start: the clone's opencode.json is origin/main's.
+# origin/main ahead of the branch at the start: opencode's policy is origin/main's.
 setup
 on_main "printf '{\"agent\":{\"plan\":{\"permission\":{\"*\":\"deny\",\"read\":\"allow\"}}}}\n' >$POLICY_PATH"
 git -C "$T/w" fetch -q origin
 act opencode-debug <<'EOF'
-cp opencode.json "$STUB_T/seen-policy.json"
+cp "$OPENCODE_CONFIG" "$STUB_T/seen-policy.json"
 EOF
 review
 expect "main ahead: exit 0 (was $rc)" [ "$rc" -eq 0 ]
-expect "main ahead: the clone's opencode.json is origin/main's" cmp -s "$T/seen-policy.json" <(git -C "$T/origin.git" show "main:$POLICY_PATH")
+expect "main ahead: opencode's policy is origin/main's" cmp -s "$T/seen-policy.json" <(git -C "$T/origin.git" show "main:$POLICY_PATH")
 # --base that doesn't resolve, and a run folder that can't be made: exit 7, no reviewer.
 setup
 review --base nosuchref
@@ -297,14 +303,43 @@ echo later >"$m/later.txt"
 /usr/bin/git -C "$STUB_CHECKOUT" fetch -q origin
 EOF
 act opencode-debug <<'EOF'
-cp opencode.json "$STUB_T/seen-policy.json"
+cp "$OPENCODE_CONFIG" "$STUB_T/seen-policy.json"
 EOF
 PATHS="$T/gitwrap:$PATHS"
 review
 expect "main moved after the start: exit 0 (was $rc)" [ "$rc" -eq 0 ]
 expect "main moved after the start: origin/main did move" [ "$(git -C "$T/w" rev-parse origin/main)" != "$BASE" ]
-expect "main moved after the start: the first opencode.json" [ "$(cat "$T/seen-policy.json")" = "$first_policy" ]
+expect "main moved after the start: the first policy" [ "$(cat "$T/seen-policy.json")" = "$first_policy" ]
 expect "main moved after the start: the first base" [ "$(arg_after codex --base)" = "$BASE" ]
+# Two models with the same reviewer name: exit 7, no reviewer.
+setup
+tool=$T/tool
+mkdir -p "$tool/scripts/agent-review" "$tool/.agents/skills/refine-ticket"
+cp "$script" "$tool/scripts/"
+cp "$repo/scripts/agent-review/opencode.md" "$tool/scripts/agent-review/"
+cat >"$tool/.agents/skills/refine-ticket/reviewers.md" <<'EOF'
+# Reviewer models
+
+## opencode's candidate models
+
+1. `a/same-model`
+2. `b/same-model`
+
+## Results
+EOF
+rc=0
+(cd "$T/w" && PATH=$PATHS bash "$tool/scripts/agent-review.sh") >"$T/out" 2>&1 || rc=$?
+expect "the same name twice: exit 7 (was $rc)" [ "$rc" -eq 7 ]
+expect "the same name twice: the message" out_has "two models get the reviewer name opencode-same-model"
+expect "the same name twice: no reviewer" no_reviewer_called
+# A relative XDG_STATE_HOME is ignored: the run folder goes under $HOME.
+setup
+mkdir -p "$T/home"
+rc=0
+(cd "$T/w" && HOME=$T/home XDG_STATE_HOME=rel PATH=$PATHS bash "$script") >"$T/out" 2>&1 || rc=$?
+expect "a relative XDG_STATE_HOME: exit 0 (was $rc)" [ "$rc" -eq 0 ]
+expect "a relative XDG_STATE_HOME: the run folder is under HOME" bash -c "ls -d '$T/home/.local/state/agent-review/'*/summary.md"
+expect "a relative XDG_STATE_HOME: nothing in the checkout" [ ! -e "$T/w/rel" ]
 result 1 "five reviewers, the same pinned diff"
 
 # ---- 2. The clone -----------------------------------------------------------------------------
@@ -318,16 +353,16 @@ if [ -e server/.env ]; then echo yes; else echo no; fi >"$STUB_T/env-in-clone"
 EOF
 review
 expect "exit 0 (was $rc)" [ "$rc" -eq 0 ]
-expect "the clone has no remote" [ ! -s "$T/calls/codex/remotes" ]
+expect "the clone has no remote" [ "$(cat "$T/calls/codex/remotes.rc")/$(cat "$T/calls/codex/remotes")" = 0/ ]
 expect "the checkout's ignored server/.env isn't in the clone" [ "$(cat "$T/env-in-clone")" = no ]
 # The branch's own policy allows bash: the clone still gets main's.
 setup
 commit_on_branch "printf '{\"agent\":{\"plan\":{\"permission\":{\"*\":\"allow\",\"bash\":\"allow\"}}}}\n' >$POLICY_PATH"
 act opencode-debug <<'EOF'
-cp opencode.json "$STUB_T/seen-policy.json"
+cp "$OPENCODE_CONFIG" "$STUB_T/seen-policy.json"
 EOF
 review
-expect "the branch's policy: the clone's opencode.json is main's" cmp -s "$T/seen-policy.json" "$repo/$POLICY_PATH"
+expect "the branch's policy: opencode's is still main's" cmp -s "$T/seen-policy.json" "$repo/$POLICY_PATH"
 # main's own policy allows bash, and opencode shows it: exit 5, no reviewer.
 setup
 on_main "printf '{\"agent\":{\"plan\":{\"permission\":{\"*\":\"deny\",\"bash\":\"allow\"}}}}\n' >$POLICY_PATH"
@@ -390,6 +425,12 @@ review
 expect "no commits since the base: exit 3 (was $rc)" [ "$rc" -eq 3 ]
 expect "no commits since the base: the message" out_has "agent-review: nothing to review"
 expect "no commits since the base: no reviewer" no_reviewer_called
+# status.showUntrackedFiles=no can't hide an untracked file.
+setup
+git -C "$T/w" config status.showUntrackedFiles no
+echo new >"$T/w/untracked.txt"
+review
+expect "showUntrackedFiles=no: exit 2 (was $rc)" [ "$rc" -eq 2 ]
 result 5 "refusals: uncommitted changes, and nothing to review"
 
 # ---- 6. Failures ------------------------------------------------------------------------------
@@ -422,6 +463,23 @@ rc=1
 EOF
 review
 expect "every reviewer failed: exit 1 (was $rc)" [ "$rc" -eq 1 ]
+# Interrupted: the reviewers are stopped, the clone removed, and it exits 143.
+setup
+act codex <<'EOF'
+echo "$$" >"$STUB_T/codex.pid"
+sleep 60
+EOF
+rc=0
+(cd "$T/w" && exec env PATH="$PATHS" bash "$script") >"$T/out" 2>&1 &
+p=$!
+for _ in $(seq 100); do [ -s "$T/codex.pid" ] && break; sleep 0.1; done
+sleep 0.5
+kill -TERM "$p"
+wait "$p" || rc=$?
+expect "interrupted: exit 143 (was $rc)" [ "$rc" -eq 143 ]
+expect "interrupted: the message" out_has "interrupted (TERM)"
+expect "interrupted: the clone is gone" [ ! -e "$(run_dir)/repo" ]
+expect "interrupted: the reviewer was stopped" bash -c "! kill -0 \$(cat '$T/codex.pid') 2>/dev/null"
 result 6 "failures: a failed reviewer and a timed-out one don't stop the others"
 
 # ---- 7. Writes are caught ---------------------------------------------------------------------
@@ -440,7 +498,11 @@ write_case "codex commits in the clone" codex 'git commit -q --allow-empty -m "t
 write_case "codex appends to .git/config" codex 'printf "[x]\n\ty = 1\n" >>.git/config' ".git/config"
 PRE="echo old >keep.log && git add -f keep.log" write_case "a file matching an ignore rule edited" codex 'echo more >>keep.log' "keep.log"
 write_case "a tracked file deleted" claude 'rm src/a.txt' "src/a.txt"
-write_case "the clone's opencode.json edited" codex 'echo >>opencode.json' "opencode.json"
+write_case "a new opencode.json in the clone" codex 'echo "{}" >opencode.json' "opencode.json"
+# shellcheck disable=SC2016 # expanded by the stub, which knows the run folder
+write_case "the run folder's policy edited" opencode-run 'echo >>"$OPENCODE_CONFIG"' "policy.json changed"
+write_case "a new symlink in the clone's .git" codex 'ln -s /tmp .git/hooks/pre-commit' "new or changed entry: l"
+write_case "a chmod in the clone's .git" codex 'chmod +x .git/description' "new or changed entry: f"
 write_case "the clone's .git/config deleted" codex 'rm .git/config' ".git/config was deleted"
 write_case "opencode's policy check writes in the clone" opencode-debug 'touch probe.txt' "probe.txt"
 # shellcheck disable=SC2016 # expanded by the stub, which knows the checkout
@@ -457,19 +519,37 @@ setup
 echo outside >"$T/outside.json"
 commit_on_branch "ln -s '$T/outside.json' opencode.json"
 act opencode-debug <<'EOF'
-cp opencode.json "$STUB_T/seen-policy.json"
+cp "$OPENCODE_CONFIG" "$STUB_T/seen-policy.json"
 EOF
 review
 expect "a symlinked opencode.json: exit 0 (was $rc)" [ "$rc" -eq 0 ]
 expect "a symlinked opencode.json: the outside file is unchanged" [ "$(cat "$T/outside.json")" = outside ]
-expect "a symlinked opencode.json: the clone's is main's" cmp -s "$T/seen-policy.json" "$repo/$POLICY_PATH"
+expect "a symlinked opencode.json: opencode's policy is main's" cmp -s "$T/seen-policy.json" "$repo/$POLICY_PATH"
 # No opencode: its three reviewers fail, and the others run.
 setup
 rm "$T/bin/opencode"
 review
 expect "no opencode: exit 0 (was $rc)" [ "$rc" -eq 0 ]
 expect "no opencode: codex and claude ran" bash -c "[ -d '$T/calls/codex' ] && [ -d '$T/calls/claude' ]"
-expect "no opencode: three failed" [ "$(grep -c "failed (opencode's policy couldn't be checked)" "$(run_dir)/summary.md")" -eq 3 ]
+expect "no opencode: each opencode reviewer failed" [ "$(grep -c "failed (opencode's policy couldn't be checked)" "$(run_dir)/summary.md")" -eq "${#OC_NAMES[@]}" ]
+# A branch's opencode.json is never loaded: it stays as committed, and opencode is told to skip it.
+setup
+commit_on_branch "printf '{\"agent\":{\"plan\":{\"permission\":{\"*\":\"allow\"}}}}\n' >opencode.json"
+act codex <<'EOF'
+cp opencode.json "$STUB_T/clone-opencode.json"
+EOF
+review
+expect "the branch's opencode.json: exit 0 (was $rc)" [ "$rc" -eq 0 ]
+expect "the branch's opencode.json: the clone has it as committed" cmp -s "$T/clone-opencode.json" "$T/w/opencode.json"
+# A commit during the run, and a new untracked file in the checkout: exit 4, not 6.
+setup
+act codex <<'EOF'
+git -C "$STUB_CHECKOUT" commit -q --allow-empty -m "test: moved"
+touch "$STUB_CHECKOUT/planted.sh"
+EOF
+review
+expect "moved, with a new untracked file: exit 4 (was $rc)" [ "$rc" -eq 4 ]
+expect "moved, with a new untracked file: it's named" out_has "planted.sh"
 result 7 "writes are caught, in the clone and the checkout"
 
 # ---- 8. Two runs at once ----------------------------------------------------------------------

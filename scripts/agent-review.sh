@@ -5,20 +5,21 @@
 #
 #   scripts/agent-review.sh [--base <ref>]     # from the repo root of a branch's checkout
 #
-# Spec: docs/features/0010-agent-pr-reviews.md. The reviewers: codex (its default model),
-# claude (its default), and opencode once per model in refine-ticket's candidate list.
+# Spec: docs/features/0010-agent-pr-reviews.md; the step numbers below are its. The reviewers:
+# codex (its default model), claude (its default), and opencode once per model in refine-ticket's
+# candidate list.
 #
 # Exit codes: 0 at least one reviewer finished and nothing was written; 1 none finished;
-# 2 uncommitted changes; 3 nothing to review; 4 a reviewer wrote something; 5 opencode's
+# 2 uncommitted changes; 3 nothing to review; 4 something was written during the run; 5 opencode's
 # permissions aren't read-only; 6 the checkout's head moved; 7 the setup failed before any
-# reviewer started. 4 wins over 6, and both over 0 and 1.
+# reviewer started; 130 or 143 interrupted (INT or TERM). 4 wins over 6, 6 over 5, and all three
+# over 0 and 1.
 set -uo pipefail
 
-# Git's own variables, set when this runs from a git hook, would point every git command at the
-# repo being committed, the clone's included.
-for v in $(env | sed -n 's/^\(GIT_[A-Z_]*\)=.*/\1/p'); do
-  [ "$v" = GIT_EXEC_PATH ] || unset "$v"
-done
+# Git's variables that say where the repo is (GIT_DIR, GIT_INDEX_FILE, and the others git lists),
+# set when this runs from a git hook, would point every git command at the repo being committed,
+# the clone's included. Other git variables, such as the author's name, are kept.
+for v in $(git rev-parse --local-env-vars 2>/dev/null); do unset "$v"; done
 
 self_dir=$(cd "$(dirname "$0")" && pwd)
 prompt_file=$self_dir/agent-review/opencode.md
@@ -37,12 +38,14 @@ setup_failed() { # setup_failed <message>: exit 7, with the run folder removed
 base_ref=origin/main
 case $# in
   0) ;;
-  2) [ "$1" = --base ] || { say "usage: agent-review.sh [--base <ref>]"; exit 7; }
-     base_ref=$2 ;;
-  *) say "usage: agent-review.sh [--base <ref>]"; exit 7 ;;
+  2)
+    [ "$1" = --base ] || setup_failed "usage: agent-review.sh [--base <ref>]"
+    base_ref=$2
+    ;;
+  *) setup_failed "usage: agent-review.sh [--base <ref>]" ;;
 esac
 
-# ---- 1. Pin what's reviewed ---------------------------------------------------------------------
+# ---- 1. Pin what's reviewed -------------------------------------------------------------------
 
 head=$(git rev-parse --verify -q HEAD) || setup_failed "no HEAD: run it in a branch's checkout"
 ref=$(git rev-parse --verify -q "$base_ref^{commit}") || setup_failed "--base $base_ref doesn't name a commit"
@@ -50,7 +53,8 @@ main=$(git rev-parse --verify -q "origin/main^{commit}") || setup_failed "no ori
 base=$(git merge-base "$ref" "$head") || setup_failed "no merge base of $base_ref and HEAD"
 checkout=$(pwd -P)
 
-if [ -n "$(git --no-optional-locks status --porcelain)" ]; then
+# -unormal, so a status.showUntrackedFiles=no setting can't hide a new file.
+if [ -n "$(git --no-optional-locks status --porcelain --untracked-files=normal)" ]; then
   say "commit first: the reviewers see only commits"
   exit 2
 fi
@@ -59,7 +63,7 @@ if [ "$base" = "$head" ]; then
   exit 3
 fi
 
-# The reviewers: name, then the opencode model if it's one of opencode's.
+# The reviewers' names, and each opencode name's model.
 models=()
 if [ -f "$models_file" ]; then
   # shellcheck disable=SC2016 # the backticks are sed's, around each model in the list
@@ -71,20 +75,25 @@ names=(codex claude)
 declare -A model_of=()
 for m in "${models[@]}"; do
   n=opencode-$(printf '%s' "${m#*/}" | tr -c 'A-Za-z0-9._-' -)
+  [ -z "${model_of[$n]+x}" ] || setup_failed "two models get the reviewer name $n: ${model_of[$n]} and $m"
   names+=("$n")
   model_of[$n]=$m
 done
 
-# ---- 2. The run folder ----------------------------------------------------------------------------
+# ---- 2. The run folder ------------------------------------------------------------------------
 
-state=${XDG_STATE_HOME:-$HOME/.local/state}/agent-review
+# A relative XDG_STATE_HOME is ignored, as the XDG spec says: it would put the run folder in the
+# checkout, and every path after a cd would point somewhere else.
+state_home=${XDG_STATE_HOME:-}
+case $state_home in /*) ;; *) state_home=$HOME/.local/state ;; esac
+state=$state_home/agent-review
 mkdir -p "$state" 2>/dev/null || setup_failed "couldn't make $state"
 candidate=$state/$(date -u +%Y%m%dT%H%M%SZ)-$$
 mkdir "$candidate" 2>/dev/null || setup_failed "couldn't make the run folder $candidate"
 run=$candidate
 clone=$run/repo
 
-# ---- 3. The clone ---------------------------------------------------------------------------------
+# ---- 3. The clone ---------------------------------------------------------------------------
 
 git clone -q --no-local --no-checkout . "$clone" 2>"$run/clone.err" ||
   setup_failed "the clone failed: $(cat "$run/clone.err")"
@@ -99,34 +108,57 @@ fi
 git -C "$clone" remote remove origin 2>/dev/null || setup_failed "couldn't remove the clone's remote"
 [ "$(git -C "$clone" rev-parse HEAD)" = "$head" ] || setup_failed "the clone's HEAD isn't $head"
 
-# ---- 4. opencode's permissions, from main ---------------------------------------------------------
+# ---- 4. opencode's permissions, from main, outside the clone ------------------------------------
 
-# Removed first, so a symlink the branch put there is replaced, not written through.
-rm -rf "$clone/opencode.json"
+# opencode runs with OPENCODE_DISABLE_PROJECT_CONFIG=1 and OPENCODE_CONFIG=<this file>, so it
+# reads no config from the branch: no opencode.json, and no .opencode/ plugins, which would run as
+# the user when opencode starts. The clone stays exactly the commit.
 git show "$main:$POLICY_PATH" >"$run/policy.json" 2>"$run/clone.err" ||
   setup_failed "couldn't read $POLICY_PATH from origin/main: $(cat "$run/clone.err")"
-cp "$run/policy.json" "$clone/opencode.json" || setup_failed "couldn't write the clone's opencode.json"
+policy_hash=$(sha256sum <"$run/policy.json")
+opencode_env=(env -u GH_TOKEN -u GITHUB_TOKEN OPENCODE_DISABLE_PROJECT_CONFIG=1 "OPENCODE_CONFIG=$run/policy.json")
 
-# ---- 6. Before (the baseline comes before anything else runs in the clone) -----------------------
+# ---- 5. Before (the baseline comes before anything else runs in the clone) ----------------------
 
-st() { git -C "$1" --no-optional-locks status --porcelain --ignored; }
+st() { git -C "$1" --no-optional-locks status --porcelain --ignored --untracked-files=normal; }
 # hash_files <out>: the SHA-256 and path of every regular file in the clone, its .git included
 # (.git/index aside, which a reviewer's own git status may refresh), NUL-terminated. By content,
 # not by time: git "freshens" a pack it already has by touching it, which changes nothing.
 hash_files() {
   (cd "$clone" && find . -type f ! -path ./.git/index -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum -z --) >"$1"
 }
+# list_entries <out>: every entry in the clone but .git/index, with its type, mode, and link
+# target, so a new symlink, folder, or FIFO, or a chmod, shows too.
+list_entries() {
+  (cd "$clone" && find . ! -path ./.git/index -printf '%y %m %p -> %l\0' | LC_ALL=C sort -z) >"$1"
+}
 st "$clone" >"$run/clone.before"
 st "$checkout" >"$run/checkout.before"
 hash_files "$run/files.before" || setup_failed "couldn't read the clone's files"
+list_entries "$run/entries.before" || setup_failed "couldn't list the clone's files"
 
-# The policy opencode will really use: after the defaults, the last "* * deny" must be followed
-# only by denies and by allows of read, grep, glob, and list.
+# Interrupted from here on: stop the reviewers, remove the clone, and exit.
+# shellcheck disable=SC2329 # called from the traps below
+interrupted() { # interrupted <signal> <status>
+  local f
+  for f in "$run"/*.pid; do [ -e "$f" ] && kill -TERM "$(cat "$f")" 2>/dev/null; done
+  wait
+  rm -rf "$clone"
+  say "interrupted ($1): the reviewers were stopped, and the clone removed; the reports so far are in $run"
+  exit "$2"
+}
+trap 'interrupted INT 130' INT
+trap 'interrupted TERM 143' TERM
+
+# ---- 6. The policy opencode will really use ----------------------------------------------------
+
+# After the defaults, the last "* * deny" must be followed only by denies and by allows of read,
+# grep, glob, and list. jq 1.6 or later (IN).
 opencode_ok=yes
 policy_unsafe=no
 if ! command -v opencode >/dev/null; then
   opencode_ok=no
-elif ! (cd "$clone" && env -u GH_TOKEN -u GITHUB_TOKEN timeout --kill-after=10s 2m \
+elif ! (cd "$clone" && "${opencode_env[@]}" timeout --kill-after=10s 2m \
   opencode debug agents --standalone </dev/null >"$run/opencode-agents.json" 2>"$run/opencode-agents.err"); then
   opencode_ok=no
 elif ! jq -e 'map(select(.id == "plan")) | length == 1' "$run/opencode-agents.json" >/dev/null 2>&1; then
@@ -139,25 +171,37 @@ elif ! jq -e '
   policy_unsafe=yes
 fi
 
-# ---- 5. The diff for opencode, outside the clone --------------------------------------------------
+# ---- 7. The diff for opencode, outside the clone --------------------------------------------
 
 git -C "$clone" diff "$base" "$head" >"$run/diff.patch" 2>"$run/clone.err" ||
   setup_failed "couldn't make the diff: $(cat "$run/clone.err")"
 
-# ---- 7. The reviewers -----------------------------------------------------------------------------
+# ---- 8. The reviewers -----------------------------------------------------------------------
 
 # review <name>: runs one reviewer from the clone, with its time limit, and records its status.
+# The reviewer's timeout process id is in <name>.pid while it runs, for an interrupt.
 review() {
-  local n=$1 rc=0 t0 t1
+  local n=$1 rc=0 t0 t1 pid
   local cmd=()
   case $n in
-    codex) cmd=(codex review -c 'sandbox_mode="read-only"' -c 'approval_policy="never"' --base "$base") ;;
-    claude) cmd=(claude -p "/code-review high $base...$head" --effort high --permission-mode plan --strict-mcp-config) ;;
-    *) cmd=(opencode run --standalone --agent plan -m "${model_of[$n]}" -f "$run/diff.patch" "$(cat "$prompt_file")") ;;
+    codex)
+      cmd=(env -u GH_TOKEN -u GITHUB_TOKEN timeout --kill-after=1m "$REVIEW_TIME"
+        codex review -c 'sandbox_mode="read-only"' -c 'approval_policy="never"' --base "$base") ;;
+    claude)
+      # --setting-sources user: no project or local settings, so no hook from the branch runs.
+      cmd=(env -u GH_TOKEN -u GITHUB_TOKEN timeout --kill-after=1m "$REVIEW_TIME"
+        claude -p "/code-review high $base...$head" --effort high --setting-sources user
+        --permission-mode plan --strict-mcp-config) ;;
+    *)
+      cmd=("${opencode_env[@]}" timeout --kill-after=1m "$REVIEW_TIME"
+        opencode run --standalone --agent plan -m "${model_of[$n]}" -f "$run/diff.patch" "$(cat "$prompt_file")") ;;
   esac
   t0=$(date +%s)
-  (cd "$clone" && env -u GH_TOKEN -u GITHUB_TOKEN timeout --kill-after=1m "$REVIEW_TIME" "${cmd[@]}" \
-    </dev/null >"$run/$n.out" 2>"$run/$n.err") || rc=$?
+  (cd "$clone" && exec "${cmd[@]}") </dev/null >"$run/$n.out" 2>"$run/$n.err" &
+  pid=$!
+  echo "$pid" >"$run/$n.pid"
+  wait "$pid" || rc=$?
+  rm -f "$run/$n.pid"
   t1=$(date +%s)
   case $rc in
     0) echo finished ;;
@@ -183,8 +227,9 @@ if [ "$policy_unsafe" = no ]; then
   done
   wait
 fi
+trap - INT TERM
 
-# ---- 9. After -------------------------------------------------------------------------------------
+# ---- 9. After -------------------------------------------------------------------------------
 
 writes=()
 hash_files "$run/files.after"
@@ -198,24 +243,33 @@ done
 for f in "${!before_hash[@]}"; do
   [ -n "${after_hash[$f]+x}" ] || writes+=("clone: ${f#./} was deleted")
 done
+list_entries "$run/entries.after"
+while IFS= read -r -d '' e; do
+  writes+=("clone: new or changed entry: $e")
+done < <(LC_ALL=C comm -z -13 "$run/entries.before" "$run/entries.after")
 st "$clone" >"$run/clone.after"
 if ! cmp -s "$run/clone.before" "$run/clone.after"; then
   writes+=("clone: git status changed: $(diff "$run/clone.before" "$run/clone.after" | sed -n 's/^[<>] //p' | tr '\n' ' ')")
 fi
-cmp -s "$run/policy.json" "$clone/opencode.json" || writes+=("clone: opencode.json changed")
+[ "$(sha256sum <"$run/policy.json")" = "$policy_hash" ] || writes+=("run folder: policy.json changed")
 
 moved=
 now=$(git -C "$checkout" rev-parse -q --verify HEAD 2>/dev/null || echo none)
+st "$checkout" >"$run/checkout.after"
 if [ "$now" = "$head" ]; then
-  st "$checkout" >"$run/checkout.after"
   if ! cmp -s "$run/checkout.before" "$run/checkout.after"; then
     writes+=("checkout: git status changed: $(diff "$run/checkout.before" "$run/checkout.after" | sed -n 's/^[<>] //p' | tr '\n' ' ')")
   fi
 else
+  # A commit can change the rest of the status (git add -f of an ignored file), but it never
+  # makes a new untracked file.
+  new_untracked=$(LC_ALL=C comm -13 <(grep '^?? ' "$run/checkout.before" | LC_ALL=C sort) \
+    <(grep '^?? ' "$run/checkout.after" | LC_ALL=C sort) | tr '\n' ' ')
+  [ -z "$new_untracked" ] || writes+=("checkout: new untracked files while HEAD moved: $new_untracked")
   moved="the checkout moved during the run: the review is of $head, and HEAD is now $now"
 fi
 
-# ---- 8. The summary -------------------------------------------------------------------------------
+# ---- 10. The summary ------------------------------------------------------------------------
 
 finished=0
 {
@@ -243,7 +297,7 @@ finished=0
   fi
   if [ "${#writes[@]}" -gt 0 ]; then
     echo
-    echo "A reviewer wrote something:"
+    echo "Something was written during the run (by a reviewer, or by something else in the checkout):"
     printf -- '- %s\n' "${writes[@]}"
   fi
 } >"$run/summary.md"
@@ -251,7 +305,7 @@ cat "$run/summary.md"
 echo
 echo "Run folder: $run"
 
-# ---- 10. Cleanup ----------------------------------------------------------------------------------
+# ---- 11. Cleanup ----------------------------------------------------------------------------
 
 rm -rf "$clone"
 
