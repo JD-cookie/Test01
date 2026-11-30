@@ -502,7 +502,7 @@ write_case "a new opencode.json in the clone" codex 'echo "{}" >opencode.json' "
 # shellcheck disable=SC2016 # expanded by the stub, which knows the run folder
 write_case "the run folder's policy edited" opencode-run 'echo >>"$OPENCODE_CONFIG"' "policy.json changed"
 write_case "a new symlink in the clone's .git" codex 'ln -s /tmp .git/hooks/pre-commit' "new or changed entry: l"
-write_case "a chmod in the clone's .git" codex 'chmod +x .git/description' "new or changed entry: f"
+write_case "a chmod in the clone's .git" codex 'chmod +x .git/HEAD' "new or changed entry: f"
 write_case "the clone's .git/config deleted" codex 'rm .git/config' ".git/config was deleted"
 write_case "opencode's policy check writes in the clone" opencode-debug 'touch probe.txt' "probe.txt"
 # shellcheck disable=SC2016 # expanded by the stub, which knows the checkout
