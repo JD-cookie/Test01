@@ -37,7 +37,7 @@ BOT_LOGIN='jd-cookie-agent[bot]'
 TRIES=3                     # tries to get the checks green, then stop for help
 OUTPUT_LINES=200            # lines of a failed check's output given to the fix try and the PR
 KEEP_LOGS=200               # run logs kept
-LABEL_RUN=agent-run
+LABEL_RUN="agent-run"       # quoted: ShellCheck reads a bare a-b as arithmetic (SC2100)
 LABEL_HELP=needs-help
 # The first line of a stop's PR description, which find_work recognizes.
 STOP_MARK='**The runner stopped for help.**'
@@ -239,6 +239,14 @@ setup_checks() {
   for c in claude gh node npm curl openssl flock bwrap git timeout; do
     if command -v "$c" >/dev/null; then echo "ok: $c is on PATH"; else echo "FAIL: $c isn't on PATH"; bad=1; fi
   done
+  # The checks run ShellCheck (npm run check, and the hook on the claim commit), which must be
+  # the version lint-shell.sh pins. Read from beside this script, like the prompts.
+  local lint_out
+  if lint_out=$(bash "$self_dir/lint-shell.sh" --version-only 2>&1); then
+    echo "ok: shellcheck $(sed -n 's/^SHELLCHECK_VERSION=//p' "$self_dir/lint-shell.sh")"
+  else
+    echo "FAIL: $lint_out"; bad=1
+  fi
   if command -v bwrap >/dev/null; then
     tmp=$(mktemp -d)
     echo probe >"$tmp/agent-run-probe-secret"
@@ -363,8 +371,8 @@ title_check() {
   rm -rf "$clone/.agent/commitlint.config.mjs"
   git_c show origin/main:commitlint.config.mjs >"$clone/.agent/commitlint.config.mjs" ||
     { echo "couldn't read commitlint.config.mjs on origin/main" >"$out"; return 1; }
-  # shellcheck disable=SC2016 # expanded inside the sandbox
   sandbox_cmd
+  # shellcheck disable=SC2016 # expanded by the sh inside the sandbox
   timeout --kill-after="$TITLE_KILL" "$TITLE_TIME" \
     "${SANDBOX[@]}" AGENT_RUN_TITLE="$title" sh -c \
     'printf "%s\n" "$AGENT_RUN_TITLE" | ./node_modules/.bin/commitlint --config .agent/commitlint.config.mjs' \
@@ -502,6 +510,7 @@ stop_for_help() {
   fi
   printf '%s\n' "$pushed_note" >"$run/push-note.txt"
   [ -n "$output" ] && [ -f "$output" ] || output=/dev/null
+  # shellcheck disable=SC2016 # JavaScript, not shell: node reads it
   node -e '
     const fs = require("fs");
     const [reasonF, outputF, bodyF, noteF, runDir, saved, max, reasonMax, out, stopMark] = process.argv.slice(1);
@@ -518,7 +527,7 @@ stop_for_help() {
     let body = fs.readFileSync(bodyF, "utf8").trim();
     // Fences in the output are escaped before anything is measured or cut, so the cut fits.
     const fence = s => "\n## Output\n\n```\n" + s + "\n```\n";
-    const bodyPart = s => "\n## The agent’s PR description\n\n" + s + "\n";
+    const bodyPart = s => "\n## The agent\u2019s PR description\n\n" + s + "\n";
     const compose = (o, b) => head + (o ? fence(o) : "") + (b ? bodyPart(b) : "");
     // Room for the output and the body: what is left after the head and the wrappers,
     // with space for the notes that say a text was cut.
@@ -714,6 +723,7 @@ mkdir -p "$state/logs"
 log_file=$state/logs/$stamp.log
 exec > >(tee -a "$log_file") 2>&1
 # Keep the newest logs only.
+# shellcheck disable=SC2012 # the logs' names are the runner's own timestamps
 ls -1 "$state/logs" | sort | head -n -"$KEEP_LOGS" | while read -r f; do rm -f "$state/logs/$f"; done
 run=$state/runs/$stamp
 mkdir -p "$run"

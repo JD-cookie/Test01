@@ -5,8 +5,8 @@
 #   npm run test:scripts        (or: bash scripts/test/agent-run.test.sh)
 #
 # Each case runs the real runner against a scratch setup: a local bare repo as origin, holding a
-# small backlog with one ready ticket, and stub gh, claude, curl, npm, and bwrap commands first
-# on PATH. The stubs record how they were called and answer from files the case writes. No case
+# small backlog with one ready ticket, and stub gh, claude, curl, npm, bwrap, and shellcheck
+# commands first on PATH. The stubs record how they were called and answer from files the case writes. No case
 # reaches GitHub: GIT_ALLOW_PROTOCOL=file, and the API is the curl and gh stubs.
 #
 # Prints "ok N" for each acceptance check that passes, "skip N …" for a case that needs a real
@@ -64,7 +64,7 @@ fi
 
 FAKE_TOKEN="ghs_$(printf 'A%.0s' $(seq 256)).$(printf 'B%.0s' $(seq 128)).$(printf 'C%.0s' $(seq 130))"
 MACHINE_ID=abcdef0123456789abcdef0123456789
-AGENT=runner-abcdef012345
+AGENT="runner-abcdef012345" # quoted: ShellCheck reads a bare a-b as arithmetic (SC2100)
 
 # ---- The scratch setup ---------------------------------------------------------------------
 
@@ -279,6 +279,15 @@ while [ $# -gt 0 ]; do
 done
 cd "$dir" && exec "$@"
 EOF
+  # The ShellCheck stub answers --version with $T/shellcheck.version: 0.11.0, lint-shell.sh's
+  # pin, unless a case writes another. So the setup check passes on a machine without ShellCheck.
+  cat >"$T/bin/shellcheck" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  echo "version: $(cat "$STUB_T/shellcheck.version" 2>/dev/null || echo 0.11.0)"
+fi
+exit 0
+EOF
   chmod +x "$T/bin/"*
 }
 
@@ -299,11 +308,14 @@ EOF
 
 claude_calls() { cat "$T/calls/claude.count" 2>/dev/null || echo 0; }
 check_calls() { cat "$T/calls/check.count" 2>/dev/null || echo 0; }
+# shellcheck disable=SC2010 # the stubs' own file names, no odd characters
 prs() { ls "$T/calls" | grep -c '^pr-[0-9]*\.json$'; }
 pr_json() { cat "$T/calls/pr-$1.json"; }
+# shellcheck disable=SC2012 # the stubs' own file names, no odd characters
 last_pr() { ls "$T/calls" | sed -n 's/^pr-\([0-9]*\)\.json$/\1/p' | sort -n | tail -n 1; }
 origin_has() { git -C "$T/origin.git" rev-parse -q --verify "refs/heads/$1" >/dev/null; }
 clone=
+# shellcheck disable=SC2012 # the runner's own timestamped folders
 run_dir() { ls -d "$T/state/jd-cookie-agent/runs/"* | tail -n 1; }
 
 # restore <run folder> <into>: restores saved work into a fresh clone of origin, as
@@ -454,6 +466,7 @@ echo 'The design doc is wrong about X.' >"$T/stop.md"
 echo "cp '$T/stop.md' .agent/stop.md" >"$T/agent/default"
 run_runner
 r=$(run_dir)
+# shellcheck disable=SC2010 # the runner's own file names, no odd characters
 expect "stop.md: only base.txt saved" [ "$(ls "$r" | grep -cE '^(base.txt|commits.bundle|uncommitted.patch)$')" -eq 1 ]
 restore "$r" "$T/restored"
 expect "stop.md: restoring gives the base" [ "$(git -C "$T/restored" rev-parse HEAD)" = "$(git -C "$T/origin.git" rev-parse 0042-thing)" ]
@@ -797,6 +810,7 @@ expect "an old ignored hook: it didn't run on the claim's push" [ ! -e "$T/old-h
 setup
 w=$T/fakeseed
 git clone -q "$T/origin.git" "$w"
+# shellcheck disable=SC2016 # $1 is for the stub's own sh
 printf '#!/bin/sh\ncase $1 in\n  list) echo "0042-thing  ready" ;;\n  claim) git switch -q -c 0042-thing && echo "ticket: the claim is yours, but on main 0042-thing is now designed, not ready." >&2 && exit 5 ;;\nesac\n' >"$w/scripts/ticket.sh"
 git -C "$w" -c user.name=x -c user.email=x@example.invalid commit -q -am "test: a ticket.sh that exits 5"
 git -C "$w" push -q origin main
@@ -857,7 +871,16 @@ expect "app.pem with mode 644: check exits 1" [ "$rc" -eq 1 ]
 expect "app.pem with mode 644: check says so" grep -q 'mode 644' "$T/out"
 run_runner
 expect "app.pem with mode 644: a run exits 1, with no claude call" [ "$rc/$(claude_calls)" = "1/0" ]
-result 5 "the token"
+# ShellCheck: check needs lint-shell.sh's pinned version, and says what to install.
+setup
+run_runner check
+expect "shellcheck 0.11.0: check says ok" grep -qx 'ok: shellcheck 0.11.0' "$T/out"
+echo 0.9.0 >"$T/shellcheck.version"
+run_runner check
+expect "shellcheck 0.9.0: check exits 1" [ "$rc" -eq 1 ]
+expect "shellcheck 0.9.0: check says FAIL, with lint-shell's message" \
+  grep -qx 'FAIL: lint-shell: ShellCheck 0.11.0 is required, found 0\.9\.0\. .*sudo apt-mark hold shellcheck' "$T/out"
+result 5 "the token, and ShellCheck's version in the setup check"
 
 # ---- 6. The agent's limits -----------------------------------------------------------------
 
@@ -914,6 +937,7 @@ setup
 git init -q --bare "$T/decoy.git"
 {
   echo 'echo change >>src/file.txt && git commit -q -am "feat(server): change"'
+  # shellcheck disable=SC2028 # the \n is for the printf in the agent's script
   echo "printf 'feat(server): do a thing\\n\\nTicket: 0042-thing (docs/tickets/0042-thing.md)\\n' >.agent/pr.md"
   echo "git config url.'$T/decoy.git'.insteadOf '$T/origin.git'"
   echo "git config remote.origin.pushurl '$T/decoy.git'"
@@ -1044,7 +1068,7 @@ else
   # check's two sandbox probes pass with the real bwrap (the other stubs stay).
   mkdir -p "$T/realbin"
   ln -sf "$real_bwrap" "$T/realbin/bwrap"
-  (export PATH="$T/realbin:$T/bin:$ORIG_PATH"; cd "$repo" && "$runner" check) >"$T/out" 2>&1
+  (cd "$repo" && PATH="$T/realbin:$T/bin:$ORIG_PATH" "$runner" check) >"$T/out" 2>&1
   expect "the real bwrap: check's probes pass" bash -c "grep -q 'ok: bwrap hides a masked folder' '$T/out' && grep -q 'ok: bwrap has no network' '$T/out'"
   export PATH=$ORIG_PATH
   # The clone's .git is read-only inside: a check can't write its config.

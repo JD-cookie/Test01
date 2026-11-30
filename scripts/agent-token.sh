@@ -55,7 +55,6 @@ jwt=$header.$payload.$signature
 # it's 2xx. The headers, with the JWT, go to curl on its stdin.
 call() {
   set -- "$1" "$2" "$3" "${4:-}"
-  local out
   out=$(printf 'Authorization: Bearer %s\nAccept: application/vnd.github+json\nX-GitHub-Api-Version: 2022-11-28\n' "$jwt" |
     if [ -n "$4" ]; then
       curl -sS -w '\n%{http_code}' -X "$2" -H @- -H 'Content-Type: application/json' --data-binary "$4" "$api$3"

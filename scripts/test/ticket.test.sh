@@ -225,9 +225,11 @@ result 4 "unknown: waiting, never claimed"
 # ---- 5. Order ------------------------------------------------------------------------------
 
 new_case
-row 0012-thing "Do a thing" ready "Blocked by: Build the base." >>"$T/rows"
-row 0013-other "Do another" ready "Free." >>"$T/rows"
-other "Build the base" >>"$T/rows"
+{
+  row 0012-thing "Do a thing" ready "Blocked by: Build the base."
+  row 0013-other "Do another" ready "Free."
+  other "Build the base"
+} >>"$T/rows"
 setup
 run claim next tester
 expect "claim next exits 0 (was $rc)" [ "$rc" -eq 0 ]
@@ -254,10 +256,12 @@ result 6 "a blocker whose row is gone but isn't listed as built is unknown"
 # ---- 7. Notes after the list ---------------------------------------------------------------
 
 new_case
-row 0012-thing "Do a thing" ready "Blocked by: Alpha; Beta. Part 2 of 3. Gamma; Delta." >>"$T/rows"
-row 0013-other "Do another" ready "See the plan. Blocked by: Ghost." >>"$T/rows"
-other "Alpha" >>"$T/rows"
-other "Beta" >>"$T/rows"
+{
+  row 0012-thing "Do a thing" ready "Blocked by: Alpha; Beta. Part 2 of 3. Gamma; Delta."
+  row 0013-other "Do another" ready "See the plan. Blocked by: Ghost."
+  other "Alpha"
+  other "Beta"
+} >>"$T/rows"
 setup
 run list
 expect "list exits 0 (was $rc)" [ "$rc" -eq 0 ]
@@ -345,10 +349,12 @@ result 11 "a blocker added after the claim: verify exits 5, or 4 if the backlog 
 # ---- 12. Unchanged cases -------------------------------------------------------------------
 
 new_case
-row 0012-thing "Do a thing" ready "Blocked by: Build the base." >>"$T/rows"
-row 0013-other "Do another" ready "Blocked by: Build the base." >>"$T/rows"
-printf '| 0014 | [Odd one](0015-odd.md) | Dev tooling | ready | Blocked by: Build the base. |\n' >>"$T/rows"
-row 0016-last "Last one" ready "Blocked by: Build the base." >>"$T/rows"
+{
+  row 0012-thing "Do a thing" ready "Blocked by: Build the base."
+  row 0013-other "Do another" ready "Blocked by: Build the base."
+  printf '| 0014 | [Odd one](0015-odd.md) | Dev tooling | ready | Blocked by: Build the base. |\n'
+  row 0016-last "Last one" ready "Blocked by: Build the base."
+} >>"$T/rows"
 built "Build the base" >"$T/tickets"
 feature "Accounts" >"$T/features"
 setup
@@ -365,13 +371,15 @@ result 12 "built blockers: claimed, missing doc, and mismatch lines are unchange
 # ---- 13. Empty entries ---------------------------------------------------------------------
 
 new_case
-row 0012-thing "Do a thing" ready "Blocked by: ." >>"$T/rows"
-row 0013-other "Do another" ready "Blocked by: Alpha; ; Beta" >>"$T/rows"
-row 0014-third "Third" ready "Blocked by:" >>"$T/rows"
-row 0015-fourth "Fourth" ready "Blocked By: Alpha." >>"$T/rows"
-row 0016-fifth "Fifth" ready "Blocked by:Alpha" >>"$T/rows"
-row 0017-sixth "Sixth" ready "blocked by Alpha and Beta." >>"$T/rows"
-row 0018-seventh "Seventh" ready "$(printf '\tBlocked by: Ghost.')" >>"$T/rows"
+{
+  row 0012-thing "Do a thing" ready "Blocked by: ."
+  row 0013-other "Do another" ready "Blocked by: Alpha; ; Beta"
+  row 0014-third "Third" ready "Blocked by:"
+  row 0015-fourth "Fourth" ready "Blocked By: Alpha."
+  row 0016-fifth "Fifth" ready "Blocked by:Alpha"
+  row 0017-sixth "Sixth" ready "blocked by Alpha and Beta."
+  row 0018-seventh "Seventh" ready "$(printf '\tBlocked by: Ghost.')"
+} >>"$T/rows"
 built "Alpha" >"$T/tickets"
 built "Beta" >>"$T/tickets"
 feature "Accounts" >"$T/features"
@@ -408,13 +416,15 @@ result 14 "waiting and claimed: shown as waiting, refused with exit 2"
 # ---- 17. list's states ---------------------------------------------------------------------
 
 new_case
-row 0012-thing "Do a thing" ready >>"$T/rows"
-row 0013-other "Do another" ready >>"$T/rows"
-row 0014-third "Third" ready >>"$T/rows"
-printf '| 0015 | [Odd one](0016-odd.md) | Dev tooling | ready | |\n' >>"$T/rows"
-linked designed-one "Designed one" >>"$T/rows"
-other "An idea" idea >>"$T/rows"
-row 0017-later "Later" designed >>"$T/rows"
+{
+  row 0012-thing "Do a thing" ready
+  row 0013-other "Do another" ready
+  row 0014-third "Third" ready
+  printf '| 0015 | [Odd one](0016-odd.md) | Dev tooling | ready | |\n'
+  linked designed-one "Designed one"
+  other "An idea" idea
+  row 0017-later "Later" designed
+} >>"$T/rows"
 setup
 claim_elsewhere 0013-other
 on_main "git rm -q docs/backlog/0014-third.md"

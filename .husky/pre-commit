@@ -1,8 +1,10 @@
-# Runs the checks for each part of the repo that has staged changes.
+# shellcheck shell=sh
+# Runs ShellCheck on every commit, then the checks for each part of the repo that has staged
+# changes.
 #
-# The checks run against the *staged* content, not the working tree: the index is exported
-# to a temporary directory and checked there, so unstaged edits can't make a check pass or
-# fail. The working tree and index are never touched.
+# The checks run against the *staged* content, not the working tree: the tree being committed
+# is exported to a temporary directory and checked there, so unstaged edits can't make a check
+# pass or fail. The working tree and index are never touched.
 #
 # Husky runs this with `sh -e`, so a failing check stops the commit.
 # Skip it in an emergency with `git commit --no-verify`.
@@ -20,12 +22,23 @@ scripts=no
 if ! git diff --cached --quiet -- scripts/; then
   scripts=yes
 fi
-[ -n "$parts" ] || [ "$scripts" = yes ] || exit 0
 
 root=$(git rev-parse --show-toplevel)
-snapshot=$(mktemp -d)
-trap 'rm -rf "$snapshot"' EXIT INT TERM
-git checkout-index --all --prefix="$snapshot/"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT INT TERM
+snapshot=$tmp/snapshot
+# The snapshot is made from the tree being committed, through an index of its own, not from the
+# real index: that one can hold intent-to-add entries (git add -N), which checkout-index would
+# write as empty files, and leaves out skip-worktree files, which are in the commit. write-tree
+# reads the index git is committing (GIT_INDEX_FILE), even for `git commit -- <paths>`.
+tree=$(git write-tree)
+GIT_INDEX_FILE="$tmp/index" git read-tree "$tree"
+GIT_INDEX_FILE="$tmp/index" git checkout-index --all --prefix="$snapshot/"
+
+# ShellCheck runs on every commit, first, since it's the fastest: a shell script can be anywhere
+# and named anything, so only lint-shell.sh knows which files are shell. It needs no node_modules.
+echo "pre-commit: running ShellCheck on the staged content"
+(cd "$snapshot" && bash scripts/lint-shell.sh)
 
 for part in $parts; do
   if [ ! -d "$root/$part/node_modules" ]; then
