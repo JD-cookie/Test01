@@ -234,3 +234,51 @@ Refined 2026-11-26 by Claude Code (claude-opus-5-5), while the user was away. Th
 - **Once per PR, before it opens** (Q3, 2026-11-27).
 - **All five reviewers every time** (Q4, 2026-11-27), until the table shows one adds nothing.
 - **If no reviewer finishes twice, the PR opens anyway** (Q5, 2026-11-27), and its description says so: the reviewers help, but don't gate the PR.
+
+## Delivery and review
+
+Built 2026-11-29 on the branch `0010-agent-pr-reviews`, by Claude Code (claude-opus-5-5), in a session with the user.
+
+**The acceptance checks:**
+1. to 8. **In `scripts/test/agent-review.test.sh`:** `ok 1` to `ok 8`, locally, in the pre-commit hook, and inside the runner's real `bwrap` sandbox (the runner's test runs the whole `test:scripts` there). To check that the test catches real breakage, fourteen changes were made to a copy of the first version of the script, one at a time: keeping the tokens, the base as the ref instead of the merge base, the policy from the branch, the policy written through a link, no refusal of uncommitted changes, no write check by file, any policy passing, no moved-checkout check, the remote kept, no timeout status, no checkout compare, "is gone" as exit 7, no clone-status compare, and a missing opencode stopping every reviewer. All fourteen failed the test. Every fix after that (below) came with cases that fail on the script before it.
+9. **A real run,** on the fixture, in a scratch clone of `main` (8bdcc78) with one commit adding it as `scripts/sum.sh`, `bash <this checkout>/scripts/agent-review.sh`. Four runs:
+   - The first (ae05723's script): all five `finished`, each report naming `sum.sh` line 7, but exit 4: the clone's existing pack file was "written". Its name and the file list were the same, so only its time had changed: git "freshens" a pack it already has by touching it. The time-based write check was replaced by a content check (SHA-256), with a test that a touched pack isn't a write.
+   - The second and third (the content check): exit 0, all five `finished`. In the second, Codex led with a different, right finding instead of line 7: since ShellCheck (ticket 0011) a buggy `scripts/sum.sh` fails the repo's lint. In the third, deepseek cited line 6 for the line-7 bug.
+   - The fourth, on the final script (426d584's, with `--setting-sources user` and opencode's policy from outside the clone): exit 0, all five `finished` (Codex 47 s, Claude 44 s, glm 102 s, kimi 45 s, deepseek 15 s), nothing written, and each report names line 7: Codex `[P1] Use an integer comparison for the threshold — scripts/sum.sh:7-7`; Claude `"line": 7` ("In `[ $total > 100 ]`, the `>` is a shell redirection"); glm, kimi, and deepseek `**Where:** scripts/sum.sh:7`.
+   So the check passed on the final script. The models don't name the same lines every time, which a check of "each names line 7" can't fully allow for.
+10. `npm run check` passes locally (ShellCheck, the server, the app, and the four script suites). CI: see the PR.
+
+**Changed from the version marked ready,** small gaps decided in the build:
+- The script is bash, run as `bash scripts/agent-review.sh` (check 9 said `sh`). It uses arrays and process substitution, as the runner does.
+- A usage error exits 7. Two models with the same reviewer name exit 7. A relative `XDG_STATE_HOME` is ignored, as the XDG spec says.
+- The models list is read from beside the running script, like its prompt.
+- The policy check reads "after the last `* * deny`, only denies and allows of the four tools" (the ready doc said the rules "start with" the deny, but opencode lists its defaults first). An `ask` after it is unsafe.
+- The write check is by content (SHA-256) plus each entry's type, mode, and link target, not by time (check 9's first run).
+- **opencode's permissions moved out of the clone,** and Claude Code got `--setting-sources user` (the branch's own review, below). The clone is now exactly the commit, so the ready doc's known gap about the reviewers seeing `main`'s `opencode.json` is gone, and Codex's `git diff` sees the branch's own.
+- Only the variables `git rev-parse --local-env-vars` lists are unset, not every `GIT_*` one.
+- An interrupt (INT or TERM) stops the reviewers, removes the clone, and exits 130 or 143.
+- `next-ticket` runs it in the background, and leaves the checkout alone while it runs; on exit 2, it checks the uncommitted files are its own before committing them.
+- The spec's steps are numbered 1 to 11 (the ready doc's 1 to 10, with the policy check its own step), and the script's comments use them.
+
+**The branch's own review,** the new `next-ticket` step, on 567aa33 (exit 0, all five finished: Codex 258 s, Claude 241 s, glm 410 s, kimi 380 s, deepseek 187 s). Each finding was checked against the code, with a probe where it needed one:
+- **A branch's opencode plugins ran as the user** (Codex, P1): probed 2026-11-29: a `.opencode/plugin/` file ran during `opencode debug agents`, and the branch's `opencode.json` loosened the `plan` agent to allow `shell`. Fixed: `OPENCODE_DISABLE_PROJECT_CONFIG=1` and `OPENCODE_CONFIG=<run>/policy.json` for every opencode call (probed: no plugin ran, and the policy was `main`'s), and nothing written into the clone.
+- **A branch's Claude Code hooks ran as the user** (Codex, P1): probed: a `.claude/settings.json` `SessionStart` and `UserPromptSubmit` hook ran under `claude -p` in plan mode. Fixed: `--setting-sources user` (probed: neither ran). Codex's own project config was probed too: a branch's `.codex/config.toml` `notify` command and MCP server didn't run (Codex doesn't load an untrusted project's config).
+- **Codex's diff saw the replaced `opencode.json`** (Codex, P2): fixed by the first fix: the clone isn't changed.
+- **No cleanup on an interrupt** (Codex P3, Claude): fixed, with a test (TERM: exit 143, the clone gone, the stub stopped). Claude also noted that a foreground run can outlast an agent's command limit: the skill now runs it in the background.
+- **`status.showUntrackedFiles=no` hid a new file** (Codex, P3): fixed, `--untracked-files=normal`, with a test.
+- **A write in the checkout went unseen when HEAD moved** (Claude): fixed in part: a new untracked file still counts (a commit never makes one), with a test; and the skill now checks what exit 2 lists before committing it.
+- **Duplicate reviewer names** (Claude, glm): fixed, exit 7, with a test.
+- **A relative `XDG_STATE_HOME`** (Claude): fixed, ignored, with a test.
+- **Symlinks, folders, and modes in `.git` weren't seen** (Claude): fixed, the entry list, with tests (a symlink in `.git/hooks`, a `chmod`).
+- **False exit 4 from other changes in the checkout** (Claude): answered: a change in the checkout during the run should stop for the user, as the spec says. The summary now says "by a reviewer, or by something else in the checkout", and the skill and `docs/devops.md` say to leave the checkout alone while it runs.
+- **No "Delivery and review" section** (Claude): answered: this section, written before the PR merges.
+- **The test's names and counts** (Claude, glm; kimi): the test now maps names as the script does, derives the counts from the list instead of 3, checks that each reviewer is called once (a call count), and that `git remote` succeeded.
+- **The script unset git's identity variables** (kimi): every `GIT_*` variable was unset, so commits in the test's stubs used the user's own git config, and on a CI runner without one they could fail. Fixed: only the repo-location variables.
+- **The ticket doc's spec sections were stale** (glm): fixed: they're the spec's, as built.
+- **Step numbers, `STATUS.md`, and CI's `scripts` comment** (Claude, glm, deepseek): fixed.
+- **`jq` 1.6 or later** (deepseek, minor): answered in the docs: `IN` needs it; Ubuntu 24.04 and 26.04 have 1.7.
+- **Dropped** (deepseek): "`PRE` leaks into the later cases": probed, `PRE=x f` in bash sets it for the call only (`after:unset`).
+
+The rows are in `.agents/skills/next-ticket/reviewers.md`. Qodo's review: see the PR.
+
+**Rules, skills, and reviewers' context:** nothing to change in `AGENTS.md`. The skill's step 3 changed, as above.
