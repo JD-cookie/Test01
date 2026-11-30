@@ -17,7 +17,7 @@ What doesn't change:
 - how tickets are made `ready`
 - the claim rules in `scripts/ticket.sh`
 - the `next-ticket` skill, which the runner's agent follows
-- the review rules: Qodo reviews every PR, and every finding is fixed or answered
+- the review rules: Qodo is asked to review every PR, and every finding is fixed or answered
 - the user merges
 
 ### Out of scope
@@ -42,7 +42,7 @@ What doesn't change:
 For the user:
 1. Once per machine: `scripts/agent-run.sh check` checks the tools, ShellCheck's version, the sandbox, and the App's key, and makes a token, without changing anything.
 2. Mark a ticket `ready` as usual, then run `scripts/agent-run.sh` in the user's checkout. It claims the ticket and builds it in its own clone. A build can take a few hours at most: three agent tries of up to 45 minutes, and their checks.
-3. Follow it on GitHub: its PR carries the label `agent-run`, and comes from `jd-cookie-agent[bot]`. Take it through Qodo's review as for any PR.
+3. Follow it on GitHub: its PR carries the label `agent-run`, and comes from `jd-cookie-agent[bot]`. Once its CI is green, ask Qodo for a review with a `/agentic_review` comment, and take it through the review as for any PR ("Code review" in [docs/devops.md](../devops.md)). Qodo doesn't review a PR on its own, and the runner doesn't ask yet: [the review step](../backlog/agent-review-rounds.md) will.
 4. If it stops for help, its PR is a draft with the label `needs-help`, and its description says why. Fix what's needed by hand, then mark it ready for review.
 5. Merge, or close the PR, as for any PR. A later run, by hand, then builds the next `ready` ticket.
 
@@ -266,3 +266,4 @@ Checks 1 to 6 are in `scripts/test/agent-run.test.sh`. It runs the runner agains
 - 0007: A runner that builds a ready ticket into a PR ([ticket](../tickets/0007-agent-runner.md))
 - 0008: Mark a blocked ticket `ready` before its blockers are built ([ticket](../tickets/0008-ready-before-blockers.md))
 - 0011: Check the shell scripts with ShellCheck ([ticket](../tickets/0011-shellcheck.md))
+- 0012: Ask Qodo once per PR ([ticket](../tickets/0012-qodo-once-per-pr.md))

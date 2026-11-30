@@ -1,8 +1,10 @@
 # Ask Qodo once per PR
 
-Status: ready (2026-11-30), as ticket 0012. In the PR that builds it, it moves to `docs/tickets/` (ticket 0006's layout).
+Status: built (2026-11-30), as ticket 0012, by Claude Code (claude-opus-5-5) in a session with the user (claim `9d171532`, `claude-00cb8987`).
 
-From [the research on cheaper reviews](review-tools-research.md), item 3. It was blocked by ticket 0010, "Agent reviews of a PR on our subscriptions", which is built ([docs/features/0010-agent-pr-reviews.md](../features/0010-agent-pr-reviews.md)).
+**Spec docs changed:** [docs/devops.md](../devops.md) (its new "Code review" section, and "The runner"), [0003-refine-ticket-skill.md](../features/0003-refine-ticket-skill.md), [0007-agent-runner.md](../features/0007-agent-runner.md), [0010-agent-pr-reviews.md](../features/0010-agent-pr-reviews.md).
+
+From [the research on cheaper reviews](https://github.com/JD-cookie/Test01/blob/3d06a1cb95767489bc5b6a82afd7354bcffb4b52/docs/backlog/review-tools-research.md), item 3. It was blocked by ticket 0010, "Agent reviews of a PR on our subscriptions", which is built ([docs/features/0010-agent-pr-reviews.md](../features/0010-agent-pr-reviews.md)).
 
 ## Summary
 
@@ -127,7 +129,8 @@ Only the agent that holds the ticket's claim asks on its PR, so two sessions nev
 - `.pr_agent.toml` (new): the trigger.
 - `.agents/skills/next-ticket/SKILL.md`: step 4's new first part, "Ask Qodo once".
 - `AGENTS.md`: "Working in this repo", how a PR gets its Qodo review.
-- `.agents/skills/refine-ticket/SKILL.md`: step 9's last sub-step, a ready PR doesn't ask Qodo. Its spec, `docs/features/0003-refine-ticket-skill.md`, says the same, with a Changes line.
+- `.agents/skills/refine-ticket/SKILL.md`: step 9's last sub-step, a ready PR doesn't ask Qodo. Its spec, `docs/features/0003-refine-ticket-skill.md`, says the same in a new "Its review" paragraph of step 9, with a Changes line.
+- `README.md`: `.pr_agent.toml` in the list of the repo's files.
 - `docs/devops.md`: a "Code review" section (our agents' review before the PR, then Qodo once, by comment, and a second, last time only when code outside `docs/` changed after the review, fixes or not; what a skip, a notice, or no answer means), and "The runner"'s "After the PR" bullet (the user asks). With a Changes line.
 - `docs/features/0007-agent-runner.md`: "User-facing behavior", step 3 ("Take it through Qodo's review as for any PR") says the user asks, once its CI is green, until 0009. With a Changes line.
 - `docs/features/0010-agent-pr-reviews.md`: its "What it doesn't do" line, "Qodo still reviews every PR", says Qodo is asked once, after this review. With a Changes line.
@@ -258,3 +261,9 @@ All answered by the user on 2026-11-29 ("Yes" to the recommended answers):
 - **`refine-ticket`'s ready PRs don't ask Qodo** (Q5): they're docs-only, already reviewed by two agents, and Qodo has skipped every one as trivial.
 - **A skip, a notice, or no answer goes to the user** (Q6), who decides; the agent doesn't ask again. This writes down the user's standing instruction.
 - **Other PRs follow the same rule** (Q7): whoever opens the PR asks when it's ready, as `AGENTS.md` will say.
+
+## Delivery and review
+
+Built 2026-11-30 on the branch `0012-qodo-once-per-pr`, by Claude Code (claude-opus-5-5), in a session with the user. The claim was made by name, and `origin`'s claim commit ends with `Claimed-By: claude-00cb8987` (task 1).
+
+To be filled in as the PR goes through its checks and reviews.

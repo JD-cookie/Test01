@@ -1,0 +1,8 @@
+# Qodo's settings for this repo. They win over the portal's ("Portal settings have the lowest
+# precedence overall"). Spec: "Code review" in docs/devops.md.
+[github_app]
+# Run on a PR's open only the summary, not the review: a review is asked for with a
+# /agentic_review comment, once per PR (next-ticket step 4).
+pr_commands = ["/agentic_describe"]
+# And none on a push.
+handle_push_trigger = false

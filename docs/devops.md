@@ -323,7 +323,7 @@ Deploy the server before the app because a new app may rely on new endpoints, wh
 - **Running it:** `scripts/agent-run.sh`, by hand, from a login session (it needs `XDG_RUNTIME_DIR`). One run does one step and exits: it builds the next free ticket into a PR, or does nothing while one of its PRs is open. It works in its own clone, `~/.local/share/jd-cookie-agent/repo`, never in your checkout. A build takes up to a few hours: three agent tries of up to 45 minutes, each followed by `npm run check` in a sandbox.
 - **Following a run:** the script prints its log as it goes, and keeps it in `~/.local/state/jd-cookie-agent/logs/`. Each run's files (the agent's output, the prompts, saved work) are in `~/.local/state/jd-cookie-agent/runs/`. Its PRs have the label `agent-run`.
 - **`needs-help`:** the runner stopped for you. The PR is a draft, and its description says why, where the run's folder is, and how to restore saved work. Fix what's needed by hand, then mark it ready for review. The runner does nothing more on it. Its usage of Claude counts against your own limits: a usage limit also stops it this way, with the reset time.
-- **After the PR:** take it through Qodo's review as for any PR, and merge or close it. The next run then builds the next ticket. Delete the ticket's branch when you like: until then, it keeps other agents off the ticket.
+- **After the PR:** ask Qodo for its review once the PR's CI is green, with a `/agentic_review` comment ("Code review" below), and take it through the review as for any PR; then merge or close it. The runner doesn't ask yet: ticket 0009's redesign will. The next run then builds the next ticket. Delete the ticket's branch when you like: until then, it keeps other agents off the ticket.
 
 ## Agent reviews before a PR
 
@@ -333,6 +333,16 @@ Deploy the server before the app because a new app may rely on new endpoints, wh
 - **Needs:** `codex`, `claude`, and `opencode`, logged in (they're the reviewers of every refinement too), and `jq` 1.6 or later. A CLI that's missing or at its limit is listed as `failed`, and the others go on.
 - **The findings** are suggestions until checked: the agent that ran it checks each one against the code, and records per reviewer what held up in `.agents/skills/next-ticket/reviewers.md`.
 - **Exit 4 or 5** stops for you: something was written in the clone or your checkout during the run (the summary names it: a reviewer, or something else that changed the checkout), or `main`'s opencode permissions aren't read-only. Ctrl+C stops the reviewers and removes the clone.
+
+## Code review
+
+A PR gets two reviews before the user merges it: our agents' review before it opens ("Agent reviews before a PR", above), then one by Qodo, asked for once it's ready.
+
+- **Qodo reviews only when asked.** `.pr_agent.toml`, at the repo root, sets Qodo's trigger for this repo, and wins over the Qodo portal's settings. On a PR's open, Qodo posts only its summary (`pr_commands = ["/agentic_describe"]`), and nothing on a push (`handle_push_trigger = false`). A PR comment whose text is exactly `/agentic_review` asks for a review, whatever the trigger setting. Before this, Qodo reviewed every push, and each fix for one of its findings started another review (PR #22 was reviewed 9 times).
+- **Who asks, and when:** whoever opens the PR, once it's ready: CI done and green on its head, and the branch up to date with `main`. For a ticket built with `next-ticket`, our agents' review must be done first too, and the skill's step 4 has the exact steps: the request count, the windows that tie each of Qodo's results to one request, and what's recorded in the ticket doc. For other PRs, our agents' review first is recommended, not required. The user asks for the runner's PRs (see "The runner") until ticket 0009's redesign has the runner ask. `refine-ticket`'s ready PRs (docs only) don't ask, and release-please's PRs aren't reviewed (Qodo skips that App's PRs).
+- **One review, or two at most.** Qodo's findings are fixed or answered. It's asked a second, last time only if code outside `docs/` changed after the commit it reviewed (named in its review comment's `<!-- https://github.com/JD-cookie/Test01/commit/<sha> -->` marker), whether the change fixes a finding or not. What a merge of `main` brings doesn't count: the test compares the PR's head with Git's own merge of the reviewed commit and that `main` (`git merge-tree --write-tree`). Never a third request: the second review's fixes aren't reviewed by Qodo again.
+- **When Qodo doesn't review:** a skip ("the change was judged trivial"), a notice (`<!-- qodo:billing-blocked -->`, "reviews are paused"), or no answer within an hour goes to the user, who decides whether the PR merges without Qodo's review. Nobody asks again on their own.
+- **Known gaps:** anyone who can comment on the PR can ask (the repo is public): a stranger's request costs a review, and changes nothing else. A branch can change `.pr_agent.toml`, say to turn automatic reviews back on: that costs reviews, not safety, and shows in the PR's diff. Which branch's copy Qodo reads, the PR's or `main`'s, isn't stated in its docs; ticket 0012's Delivery and review section records what its PR showed.
 
 ## Known gaps and caveats
 
@@ -351,3 +361,4 @@ Deploy the server before the app because a new app may rely on new endpoints, wh
 - 0008: Mark a blocked ticket `ready` before its blockers are built ([ticket](tickets/0008-ready-before-blockers.md))
 - 0011: Check the shell scripts with ShellCheck ([ticket](tickets/0011-shellcheck.md))
 - 0010: Agent reviews of a PR on our subscriptions ([ticket](tickets/0010-agent-pr-reviews.md))
+- 0012: Ask Qodo once per PR ([ticket](tickets/0012-qodo-once-per-pr.md))
