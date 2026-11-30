@@ -55,13 +55,18 @@ result() { # result <check number> <name>
 skip() { echo "skip $1 - $2"; }
 
 # The real ShellCheck, at the pinned version.
+# The real ShellCheck, at the pinned version, found without lint-shell.sh's own probe, so a broken
+# probe fails check 5 instead of skipping the cases.
+pinned=$(sed -n 's/^SHELLCHECK_VERSION=//p' "$lint")
 real=no
-if (cd "$top" && bash "$lint" --version-only) >/dev/null 2>&1; then real=yes; fi
+if command -v shellcheck >/dev/null && shellcheck --version 2>/dev/null | grep -qx "version: $pinned"; then real=yes; fi
 
 # A line with a finding, SC2086 at column 4, and a clean one.
 # shellcheck disable=SC2016 # the $1 is for ShellCheck to find, in the scratch scripts
 BAD='cp $1 /tmp'
 GOOD='echo ok'
+# shellcheck disable=SC2016 # an array reference for ShellCheck to find, in the scratch hooks
+ARRAY_USE='echo "${items[0]}"'
 
 new_case() { T=$(mktemp -d "$top/case.XXXX"); rc=0; rm -f "$T/out"; }
 # put <dir> <path> <line…>: writes the lines to <dir>/<path>, making its folders.
@@ -145,11 +150,14 @@ if [ "$real" = yes ]; then
   put "$r" - '#!/bin/sh' "$BAD"
   put "$r" q.sh "$BAD"
   put "$r" forms/s1 '#!/usr/bin/env -S -- bash' "$BAD"
-  put "$r" forms/s2 '#!/usr/bin/env -u X LC_ALL=C bash' "$BAD"
+  put "$r" forms/s2 '#!/usr/bin/env -S -u X LC_ALL=C bash' "$BAD"
   put "$r" forms/s3 '#!/usr/bin/env -iS bash' "$BAD"
   put "$r" forms/s4 '#!/bin/busybox sh' "$BAD"
   put "$r" forms/s5 "#!/usr/bin/env -S FOO='a b' bash" "$BAD"
-  put "$r" forms/s6 '#!/usr/bin/env -S "X=1 2" X\ Y=3 sh' "$BAD"
+  put "$r" forms/s6 '#!/usr/bin/env -S "X=1 2" sh' "$BAD"
+  put "$r" forms/s7 '#!/usr/bin/env -S bash\_-e' "$BAD"
+  put "$r" forms/s8 '#!/usr/bin/env -S -uLC sh' "$BAD"
+  put "$r" forms/s9 '#!/usr/bin/env -Sbash' "$BAD"
   put "$r" tools/node_modules '#!/bin/sh' "$BAD"
   put "$r" vendor/node_modules/m/n.sh '#!/bin/sh' "$BAD"
   commit "$r"
@@ -157,7 +165,7 @@ if [ "$real" = yes ]; then
   lint_in "$r"
   cp "$T/out" "$T/repo.out"
   expect "found anywhere: exit 1 (was $rc)" [ "$rc" -eq 1 ]
-  for p in tools/a.sh app/b.bash bin/c bin/d bin/e "my dir/f.sh" "$nl" --dash.sh - forms/s1 forms/s2 forms/s3 forms/s4 forms/s5 forms/s6 tools/node_modules; do
+  for p in tools/a.sh app/b.bash bin/c bin/d bin/e "my dir/f.sh" "$nl" --dash.sh - forms/s1 forms/s2 forms/s3 forms/s4 forms/s5 forms/s6 forms/s7 forms/s8 forms/s9 tools/node_modules; do
     expect "found anywhere: $p reported once" reported "$p"
   done
   expect "names: q.sh, with no #! line, reports SC2148" grep -q '^\./q\.sh:1:1: .*\[SC2148\]$' "$T/out"
@@ -194,15 +202,19 @@ if [ "$real" = yes ]; then
   expect "not shell, not checked: exit 0 (was $rc)" [ "$rc" -eq 0 ]
   expect "not shell, not checked: no findings" [ ! -s "$T/out" ]
 
-  # A hook with a non-shell #! line is still checked: husky runs it with sh.
+  # A hook is checked as sh, whatever its #! line or directive says: husky runs it with sh.
   new_case
   r=$T/r
   mkrepo "$r"
   put "$r" .husky/post-merge '#!/usr/bin/env node' "$BAD"
+  put "$r" .husky/post-checkout '#!/bin/bash' 'items=(one two)' "$ARRAY_USE"
+  put "$r" .husky/post-rewrite '# shellcheck shell=bash' 'items=(one two)' "$ARRAY_USE"
   commit "$r"
   lint_in "$r"
-  expect "a node hook: exit 1 (was $rc)" [ "$rc" -eq 1 ]
-  expect "a node hook: SC1008" grep -q '^\./\.husky/post-merge:1:1: .*\[SC1008\]$' "$T/out"
+  expect "hooks: exit 1 (was $rc)" [ "$rc" -eq 1 ]
+  expect "a node hook is checked as sh" grep -q '^\./\.husky/post-merge:2:4: .*\[SC2086\]$' "$T/out"
+  expect "a bash hook is checked as sh" grep -q '^\./\.husky/post-checkout:2:7: .*\[SC3030\]$' "$T/out"
+  expect "a hook with a bash directive is checked as sh" grep -q '^\./\.husky/post-rewrite:2:7: .*\[SC3030\]$' "$T/out"
 
   # Links on the path: tools/ replaced by a link to an outside folder.
   new_case
@@ -232,6 +244,15 @@ if [ "$real" = yes ]; then
   lint_in "$r"
   expect "ignored: new.sh isn't reported, exit 0 (was $rc)" [ "$rc" -eq 0 ]
 
+  # A checkout whose folder name ends in a new line.
+  new_case
+  r=$T/r$'\n'
+  mkrepo "$r"
+  put "$r" x.sh '#!/bin/sh' "$BAD"
+  commit "$r"
+  lint_in "$r"
+  expect "a folder name ending in a new line: x.sh reported" reported x.sh
+
   # The snapshot is the commit: a skip-worktree file is in it; an intent-to-add one isn't.
   new_case
   r=$T/r
@@ -257,8 +278,6 @@ if [ "$real" = yes ]; then
   expect "intent-to-add: n.sh isn't in the export" [ ! -e "$T/snap/n.sh" ]
   lint_in "$T/snap"
   expect "intent-to-add: the export exits 0 (was $rc)" [ "$rc" -eq 0 ]
-else
-  skip 2 "the cases that need ShellCheck $(sed -n 's/^SHELLCHECK_VERSION=//p' "$lint")"
 fi
 
 # Listing fails: a git that prints one name, then fails. The shellcheck stub records its calls.
@@ -303,7 +322,28 @@ if [ "$(id -u)" -ne 0 ]; then
   expect "an unreadable file: exit 11 (was $rc)" [ "$rc" -eq 11 ]
   expect "an unreadable file: the message" grep -qx "lint-shell: couldn't list the files to check: can't read x.sh" "$T/out"
 fi
-result 2 "a finding fails, in every kind of file, and only shell files are checked"
+put "$r" tools/t.sh '#!/bin/sh' "$GOOD"
+git -C "$r" add tools/t.sh
+if [ "$(id -u)" -ne 0 ]; then
+  # A tracked file in a folder that can't be searched: -f can't see it, as for a deleted file.
+  chmod 000 "$r/tools"
+  rc=0
+  (cd "$r" && STUB_CALLS=$T/calls PATH="$T/sc:$PATH" bash "$lint") >"$T/out" 2>&1 || rc=$?
+  chmod 755 "$r/tools"
+  expect "a folder that can't be searched: exit 11 (was $rc)" [ "$rc" -eq 11 ]
+  expect "a folder that can't be searched: the message" grep -qx "lint-shell: couldn't list the files to check: can't read tools/t.sh: tools can't be searched" "$T/out"
+fi
+# A tracked file deleted in the working tree is skipped, with no error.
+rm -rf "$r/tools" "$r/x.sh"
+expect "a deleted file: tools/t.sh is still tracked" git -C "$r" ls-files --error-unmatch tools/t.sh
+rc=0
+(cd "$r" && STUB_CALLS=$T/calls PATH="$T/sc:$PATH" bash "$lint") >"$T/out" 2>&1 || rc=$?
+expect "a deleted file: exit 0 (was $rc)" [ "$rc" -eq 0 ]
+if [ "$real" = yes ]; then
+  result 2 "a finding fails, in every kind of file, and only shell files are checked"
+else
+  result 2 "the listing failures (the cases that need ShellCheck $pinned skipped)"
+fi
 
 # ---- 3. A disable covers one command ----------------------------------------------------------
 
@@ -380,7 +420,20 @@ for mode in --version-only ""; do
   expect "none ${mode:-(check)}: exit 10 (was $rc)" [ "$rc" -eq 10 ]
   expect "none ${mode:-(check)}: the message" [ "$(cat "$T/out")" = "${msg_old/found 0.9.0/found none}" ]
 done
-result 5 "the version: another one, or none, exits 10 with the install message"
+if [ "$real" = yes ]; then
+  rc=0
+  (cd "$r" && bash "$lint" --version-only) >"$T/out" 2>&1 || rc=$?
+  expect "ShellCheck $pinned: --version-only exits 0 (was $rc), printing nothing" [ "$rc/$(cat "$T/out")" = 0/ ]
+fi
+# Options: one at most, and only --version-only.
+for args in "--bogus" "--version-only --bogus" "-- --version-only"; do
+  rc=0
+  # shellcheck disable=SC2086 # split on purpose: each case is a list of arguments
+  (cd "$r" && bash "$lint" $args) >"$T/out" 2>&1 || rc=$?
+  expect "options '$args': exit 12 (was $rc)" [ "$rc" -eq 12 ]
+  expect "options '$args': the usage line" grep -q '^lint-shell: unknown option: .* (usage: lint-shell.sh \[--version-only\])$' "$T/out"
+done
+result 5 "the version: another one, or none, exits 10 with the install message; unknown options exit 12"
 
 # ---- 6. .husky/_ is skipped -------------------------------------------------------------------
 

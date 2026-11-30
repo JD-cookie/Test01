@@ -209,22 +209,25 @@ podman run --rm -v "$PWD:/repo:Z" -w /repo docker.io/rhysd/actionlint:latest -no
 
 **The shell files,** among the candidates, are those where any of these holds:
 1. the name ends in `.sh` or `.bash`;
-2. it's directly in `.husky/`: husky runs every file there with `sh -e`, whatever its first line, so it's always checked;
-3. the first line is a `#!` line that runs `sh`, `bash`, `dash`, `ksh`, or `busybox sh`. The program is the last part of the first word's path. If that's `env`, it's the first word after it that isn't an option (`-S`, `-i`, `--`, `-iS`), an option's argument (`-u NAME`, `-C DIR`, `-a ARG0`, and their long forms), or an assignment (`NAME=value`). Words are split on spaces and tabs, with the quotes `env -S` reads: `'…'` keeps what's inside, and in `"…"` and outside quotes a backslash keeps the next character, so `#!/usr/bin/env -S FOO='a b' bash` is bash. Nothing in the line is evaluated. So `#!/usr/bin/env -S -- bash` and `#!/usr/bin/env -u X LC_ALL=C bash` are bash.
+2. it's directly in `.husky/`: husky runs every file there with `sh -e`, whatever its first line, so it's always checked, and checked **as `sh`** (`--shell=sh`), whatever its `#!` line or `shell=` directive says;
+3. the first line is a `#!` line that runs `sh`, `bash`, `dash`, `ksh`, or `busybox sh`. The program is the last part of the first word's path. If that's `env`, it's the first word after it that isn't an option (`-S`, `-i`, `--`, `-iS`), an option's argument, or an assignment (`NAME=value`). Short options are read left to right: `-u`, `-C`, and `-a` take the rest of the word as their argument if there is any (`-uLC`), or else the next word (`-u LC`), and the long forms `--unset`, `--chdir`, and `--argv0` take the next word; `-S` with more in its word (`-Sbash`) starts its string there. Words are split on spaces and tabs, with the quotes `env -S` reads: `'…'` keeps what's inside, and in `"…"` and outside quotes a backslash keeps the next character, except that `\_` outside quotes ends a word, as a space does. Nothing in the line is evaluated. So `#!/usr/bin/env -S -- bash`, `#!/usr/bin/env -S -u X LC_ALL=C bash`, `#!/usr/bin/env -S FOO='a b' bash`, `#!/usr/bin/env -S bash\_-e`, and `#!/usr/bin/env -S -uLC sh` are shell. (Without `-S`, Linux passes everything after `env` to it as one argument, so only `#!/usr/bin/env bash`, with one word, works that way.) The first line's trailing carriage return, if any, is dropped first.
 
-A `#!` line wins over the name, but not over the place: outside `.husky/`, a file whose `#!` line runs anything else (`#!/bin/zsh`, `#!/usr/bin/env node`) isn't checked, even if it's named `.sh`. A hook with such a line is checked, and ShellCheck fails it (`SC1008`). A file checked by its name or place, with no `#!` line, needs a `# shellcheck shell=sh` (or `bash`, `dash`, `ksh`) line, as the two hooks have; without one, ShellCheck reports `SC2148`.
+A `#!` line wins over the name, but not over the place: outside `.husky/`, a file whose `#!` line runs anything else (`#!/bin/zsh`, `#!/usr/bin/env node`) isn't checked, even if it's named `.sh`. A hook with such a line, or with a `bash` one, is still checked as `sh`, so a hook that `sh` can't run fails the check. A file checked by its name or place, with no `#!` line, needs a `# shellcheck shell=sh` (or `bash`, `dash`, `ksh`) line, as the two hooks have; without one, ShellCheck reports `SC2148`.
 
 Never checked: anything under `scripts/test/fixtures/` (test inputs that are wrong on purpose), and anything under `.husky/_/` (husky's own files), by path, even if its ignore file is missing.
 
-**The run:** the files are read NUL-separated and passed as `./<path>`, so a name with a space or a new line works, and one starting with `-` isn't read as an option or as standard input:
+**The run:** the names are sorted and de-duplicated (`LC_ALL=C sort -zu`; git lists a path in a merge conflict once per stage), read NUL-separated, and passed as `./<path>`, so a name with a space or a new line works, and one starting with `-` isn't read as an option or as standard input:
 
 ```sh
-env -u SHELLCHECK_OPTS shellcheck --norc --format=gcc -- ./<path>…
+env -u SHELLCHECK_OPTS shellcheck --norc --format=gcc -- ./<path>…              # the hooks' files aside
+env -u SHELLCHECK_OPTS shellcheck --norc --format=gcc --shell=sh -- ./.husky/…  # the hooks
 ```
+
+Each runs only if it has files; the exit status is the larger of the two.
 
 `--norc` and the unset `SHELLCHECK_OPTS` ignore `.shellcheckrc` files and the options variable, so a local setting can't hide a finding that CI reports. `--format=gcc` prints one finding per line, `./<path>:line:col: severity: message [SCnnnn]` (`info` and `style` both print as `note`). There's no `--external-sources`, so ShellCheck reads only the files it's given.
 
-**Exit codes:** ShellCheck's own (0 no findings, 1 findings, 2 to 4 its errors); 0 without running it if no shell file is found; **10** ShellCheck isn't on `PATH` or isn't 0.11.0 (checked first, with `env -u SHELLCHECK_OPTS shellcheck --version`), with `lint-shell: ShellCheck 0.11.0 is required, found <version, or none>. On Ubuntu 26.04: sudo apt install shellcheck && sudo apt-mark hold shellcheck`; **11** the files couldn't be listed (`git ls-files`, `find`, or the sort failed, `realpath` failed on a regular file, or a candidate can't be opened), with `lint-shell: couldn't list the files to check: …`, without running ShellCheck, since a partial list would pass files it never checked; **12** an unknown option.
+**Exit codes:** ShellCheck's own (0 no findings, 1 findings, 2 to 4 its errors); 0 without running it if no shell file is found; **10** ShellCheck isn't on `PATH` or isn't 0.11.0 (checked first, with `env -u SHELLCHECK_OPTS shellcheck --version`), with `lint-shell: ShellCheck 0.11.0 is required, found <version, or none>. On Ubuntu 26.04: sudo apt install shellcheck && sudo apt-mark hold shellcheck`; **11** the files couldn't be listed (`mktemp`, `git ls-files`, `find`, or the sort failed, `realpath` failed on a regular file, a candidate can't be opened, or a folder on a missing candidate's path exists but can't be searched, which would otherwise look like a deleted file), with `lint-shell: couldn't list the files to check: …`, without running ShellCheck, since a partial list would pass files it never checked; **12** an unknown option, or more than one argument.
 
 ### The pre-commit hook's snapshot
 
@@ -244,6 +247,7 @@ GIT_INDEX_FILE="$tmp/index" git checkout-index --all --prefix="$snapshot/"
 - A shell script with neither a shell name nor a shell `#!` line, such as a file meant to be sourced, named `env`, isn't found. Give it a `.sh` name and a `# shellcheck shell=` line.
 - Shell inside Markdown and the runner's prompts isn't checked.
 - Git runs the hook from the working tree, not the staged one: a commit that stages a changed `.husky/pre-commit` runs the working tree's copy. CI still checks the committed hooks.
+- `git checkout-index` applies checkout filters and line-ending conversion from `.gitattributes` and `.git/info/attributes`, so the hook's snapshot can differ from the commit's bytes: a local `smudge` filter could hide a finding (probed 2026-11-29; `git archive` does the same). The repo has no `.gitattributes`. CI checks the committed bytes.
 
 ## Workflows
 
