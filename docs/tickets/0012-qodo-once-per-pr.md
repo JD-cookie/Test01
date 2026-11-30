@@ -309,3 +309,9 @@ So Qodo read `main`'s copy (no file there), not the branch's, and the portal's a
 - **Queued checks look green** (bug): a rerun still queued has no `startedAt`, so `max_by` picked the older successful run. Fixed: a run still queued or in progress wins over a job's finished runs. Probed: a successful `pr-title` with a queued rerun prints `PR title/pr-title QUEUED`, a cancelled run followed by a successful one prints the success, and PR #29 still prints its four jobs green.
 - **Docs conflicts consume the last review** (bug): `merge-tree --name-only` quotes a path with special or non-ASCII characters (probed: `"docs/caf\303\251.md"`, `"docs/q\"x.md"`), so `^docs/` didn't match and a docs-only conflict asked. Fixed: the pattern is `^"?docs/`; a quoted path's opening `"docs/` means the path is under `docs/`, and quoting keeps one path per line. Check 3's case P.
 - **The index row lacks its PR number** (skill insight): it's added once the PR is open, as `next-ticket` says; added now, #31.
+
+Qodo's re-review, automatic on the push of b1fd6e7 (comment 7293566720 updated 22:21:47Z, marker `b1fd6e7caaabc8da1d8f7356c43886acda867d1f`): all three marked resolved, no new findings. On the same head, the CI rollup listed `PR title/pr-title COMPLETED CANCELLED` (started 22:21:36Z) beside `PR title/pr-title IN_PROGRESS` (22:21:51Z), after an edit of the PR's body: GitHub's rollup does list both runs, as the agents' review said (Claude 2), so keeping each job's latest or unfinished run is needed.
+
+**Requests on this PR:** none; every Qodo review here was automatic (check 6).
+
+**Rules, skills, and reviewers' context:** nothing to change in the rules. One suggestion for the user: after the merge, check 7 runs on the next PR, and if Qodo still reviews on open or on a push, the portal fallback ("Tasks for the user", task 3) applies.
