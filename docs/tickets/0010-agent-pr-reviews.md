@@ -1,8 +1,10 @@
 # Agent reviews of a PR on our subscriptions
 
-Status: ready (2026-11-27), as ticket 0010. In the PR that builds it, it moves to `docs/tickets/` (ticket 0006's layout), and that PR adds its spec doc, `docs/features/0010-agent-pr-reviews.md`.
+Status: built (2026-11-29), as ticket 0010, by Claude Code (claude-opus-5-5) in a session with the user (claim `97d9e505`, `claude-00cb8987`).
 
-From [the research on cheaper reviews](review-tools-research.md). It replaced "Code reviews by our own agents". "Ask Qodo once per PR" is blocked by it.
+**Spec docs changed:** [0010-agent-pr-reviews.md](../features/0010-agent-pr-reviews.md) (new), [docs/README.md](../README.md) (its Features table and Changes), [docs/devops.md](../devops.md) ("Agent reviews before a PR", "Run the tests", and the CI table), [0008-ticket-system.md](../features/0008-ticket-system.md) (what `npm run test:scripts` runs).
+
+From [the research on cheaper reviews](https://github.com/JD-cookie/Test01/blob/4e64c45f06332868987d91f7404ed8d150592817/docs/backlog/review-tools-research.md). It replaced "Code reviews by our own agents". "Ask Qodo once per PR" is blocked by it.
 
 ## Summary
 

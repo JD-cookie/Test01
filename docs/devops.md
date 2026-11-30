@@ -167,7 +167,7 @@ Until `RELEASE_APP_CLIENT_ID` is set, the release workflow's job is skipped rath
 |---|---|
 | `server` | `npm ci` and `npm run check` (typecheck and tests) in `server/`, with a Valkey 9 service container and `VALKEY_URL` set, so the Valkey store tests run too |
 | `app` | `npm ci` and `npm run check` (typegen, lint, typecheck) in `app/` |
-| `scripts` | `npm ci` at the root; ShellCheck 0.11.0 downloaded from its GitHub release and checked against the SHA-256 in the workflow, then `npm run lint:shell` (see "ShellCheck"); then `npm run test:scripts`: the tests of `scripts/ticket.sh` (see [features/0008-ticket-system.md](features/0008-ticket-system.md)), of the runner (see "The runner"), and of `scripts/lint-shell.sh`. The cases that need a working `bwrap` are skipped where there isn't one |
+| `scripts` | `npm ci` at the root; ShellCheck 0.11.0 downloaded from its GitHub release and checked against the SHA-256 in the workflow, then `npm run lint:shell` (see "ShellCheck"); then `npm run test:scripts`: the tests of `scripts/ticket.sh` (see [features/0008-ticket-system.md](features/0008-ticket-system.md)), of the runner (see "The runner"), of `scripts/lint-shell.sh`, and of `scripts/agent-review.sh` (see "Agent reviews before a PR"). The cases that need a working `bwrap` are skipped where there isn't one |
 
 And `.github/workflows/pr-title.yml` runs on PRs, including when the title is edited:
 
@@ -258,7 +258,7 @@ npm run check                  # repo root: everything below, ShellCheck first
 npm run lint:shell             # ShellCheck on every shell script (see "ShellCheck"), about two seconds
 npm --prefix server run check  # typecheck + API tests, each on a fresh in-memory database
 npm --prefix app run check     # typegen + lint + typecheck
-npm run test:scripts           # the tests of the ticket script, the runner, and lint-shell.sh (scripts/test/), about three minutes
+npm run test:scripts           # the tests of the ticket script, the runner, lint-shell.sh, and agent-review.sh (scripts/test/), about three minutes
 ```
 
 The pre-commit hook runs these automatically on the staged content: ShellCheck on every commit, then the checks for the parts you changed (`server/`, `app/`, `scripts/`; see the README). CI runs them on every PR.
@@ -325,6 +325,15 @@ Deploy the server before the app because a new app may rely on new endpoints, wh
 - **`needs-help`:** the runner stopped for you. The PR is a draft, and its description says why, where the run's folder is, and how to restore saved work. Fix what's needed by hand, then mark it ready for review. The runner does nothing more on it. Its usage of Claude counts against your own limits: a usage limit also stops it this way, with the reset time.
 - **After the PR:** take it through Qodo's review as for any PR, and merge or close it. The next run then builds the next ticket. Delete the ticket's branch when you like: until then, it keeps other agents off the ticket.
 
+## Agent reviews before a PR
+
+`scripts/agent-review.sh` reviews a branch's commits since `main` with five agent reviewers at once, on the subscriptions already paid for: Codex, Claude Code, and opencode with each of its candidate models, read-only, in a throwaway clone. The whole design is in [features/0010-agent-pr-reviews.md](features/0010-agent-pr-reviews.md); this is how to use it.
+
+- **Running it:** commit first, then `bash scripts/agent-review.sh` from the repo root (or `--base <ref>` for a base other than `origin/main`). It takes a few minutes, prints a summary, and keeps the reports in `~/.local/state/agent-review/<time>-<pid>/`. The `next-ticket` skill runs it once per PR, before the PR opens, and says what to do on each exit.
+- **Needs:** `codex`, `claude`, and `opencode`, logged in (they're the reviewers of every refinement too), and `jq`. A CLI that's missing or at its limit is listed as `failed`, and the others go on.
+- **The findings** are suggestions until checked: the agent that ran it checks each one against the code, and records per reviewer what held up in `.agents/skills/next-ticket/reviewers.md`.
+- **Exit 4 or 5** stops for you: a reviewer wrote something in the clone or your checkout (the summary names it), or `main`'s opencode permissions aren't read-only.
+
 ## Known gaps and caveats
 
 - **No EAS build yet.** The dev app has run on a phone in Expo Go, but no EAS build has run and no APK has been installed. The variant config and cleartext setting have only been checked with `expo config` and a local bundle export. Remote versioning (`appVersionSource: remote`) starts the Android build number at 1 on the first build.
@@ -341,3 +350,4 @@ Deploy the server before the app because a new app may rely on new endpoints, wh
 - 0007: A runner that builds a ready ticket into a PR ([ticket](tickets/0007-agent-runner.md))
 - 0008: Mark a blocked ticket `ready` before its blockers are built ([ticket](tickets/0008-ready-before-blockers.md))
 - 0011: Check the shell scripts with ShellCheck ([ticket](tickets/0011-shellcheck.md))
+- 0010: Agent reviews of a PR on our subscriptions ([ticket](tickets/0010-agent-pr-reviews.md))
