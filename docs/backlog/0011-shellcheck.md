@@ -10,7 +10,7 @@ The repo's tooling is shell: `scripts/ticket.sh`, `scripts/agent-run.sh`, `scrip
 
 [ShellCheck](https://www.shellcheck.net/) is a static analyser for shell scripts: it reads a script without running it and reports likely bugs, each with a code (`SC2086`, "Double quote to prevent globbing and word splitting") and a wiki page that explains it. It's free and runs offline.
 
-This ticket runs it on the repo's shell files (the `.sh` files under `scripts/`, and the git hooks in `.husky/`): in the pre-commit hook when one changes, in `npm run check`, and in CI. Today's findings are fixed, or disabled one line at a time with the reason, as `scripts/agent-run.sh` already does twice (line 96, `# shellcheck disable=SC2016 # expanded by the shell git starts for the helper, not here`, and line 366, `… # expanded inside the sandbox`).
+This ticket runs it on every shell script in the repo, found by its name or its `#!` line wherever it is, and on the git hooks in `.husky/`: in the pre-commit hook, in `npm run check`, and in CI. A script added later, in any folder, is checked without changing the list. Today's findings are fixed, or disabled one line at a time with the reason, as `scripts/agent-run.sh` already does twice (line 96, `# shellcheck disable=SC2016 # expanded by the shell git starts for the helper, not here`, and line 366, `… # expanded inside the sandbox`).
 
 It's for the user and the agents: the obvious shell mistakes are caught before a commit, for free, instead of by a reviewer.
 
@@ -24,6 +24,7 @@ What doesn't change: what the scripts do, and their tests. A fix that changes be
 - Shell code inside other files: `run:` steps in workflows (see "Known gaps"), Markdown code blocks, and the runner's prompts.
 - Formatting (`shfmt`) and rewriting scripts beyond what a finding needs.
 - `.husky/_/`: husky's own generated files, ignored by git.
+- Test fixtures under `scripts/test/fixtures/`: inputs that are wrong on purpose (see "The files checked").
 
 ## Concepts
 
@@ -35,11 +36,26 @@ What doesn't change: what the scripts do, and their tests. A fix that changes be
 
 ### The files checked
 
-`scripts/lint-shell.sh` (new, `#!/bin/sh`) checks a fixed list, found the same way in a checkout and in the pre-commit hook's snapshot, which has no `.git` folder:
-- every regular file under `scripts/` whose name ends in `.sh` (`find scripts -name '*.sh' -type f`). Today every shell file there does; the other files (`scripts/agent-run/*.md`, `settings.json`) aren't shell. A new shell script under `scripts/` is named `*.sh`.
-- every regular file directly in `.husky/` (today `pre-commit` and `commit-msg`), not `.husky/_/`. Husky runs every file there as a hook, with `sh`, so each one is shell.
+`scripts/lint-shell.sh` (new, a bash script, `#!/usr/bin/env bash`, run as `bash scripts/lint-shell.sh`) finds the files itself, in two steps.
 
-In a checkout, `find` also sees untracked `.sh` files, which is intended: a new script is checked before it's added. The hook's snapshot holds only what's staged.
+**The candidates,** from the folder it runs in, which is the root of a checkout or of the pre-commit hook's snapshot:
+- **In a checkout** (a `.git` folder or file at the root, as in a clone, a worktree, CI's checkout, and the runner's clone): `git ls-files -z --cached --others --exclude-standard`, the tracked files and the untracked ones that aren't ignored, skipping any that isn't a regular file (a tracked file deleted in the working tree). So `node_modules/`, `.husky/_/` (its own `.gitignore` is `*`), and other ignored files are never read, and a new script is checked before it's added.
+- **In the hook's snapshot** (no `.git`): `find . -name node_modules -prune -o -type f -print0`. The snapshot is `git checkout-index --all`, so it holds exactly the index's files, plus the symlinks to `node_modules` the hook adds, which are pruned.
+
+Names are read NUL-separated into a bash array and passed to ShellCheck as arguments, so a name with a space or a new line works. That's why the script is bash, not `sh`: the repo's other big scripts are bash already, and bash is on the dev machine, in CI, and in the runner's sandbox.
+
+**The shell files,** among the candidates: a file is checked if any of these holds:
+1. its name ends in `.sh` or `.bash`;
+2. it's directly in `.husky/`: husky runs every file there as a hook, with `sh`, so each one is shell;
+3. its first line is a `#!` line that runs `sh`, `bash`, `dash`, or `ksh`, directly or through `env`: `#!/bin/sh`, `#!/usr/bin/env bash`, `#!/bin/bash -e`. The match is on the program's name: the last part of the path, or the first word after `env` (and its `-S`).
+
+Except:
+- anything under `scripts/test/fixtures/`, inputs for the scripts' tests that are wrong on purpose. Ticket 0010's `scripts/test/fixtures/agent-review/sum.fixture` starts with `#!/bin/sh` and has four planted bugs, which its reviewers must find. A new folder of such fixtures goes there too.
+- anything under `.husky/_/`, by name as well, in case the ignore file is missing.
+
+Today that's the 5 `.sh` files under `scripts/` and the 2 hooks: checked 2026-11-29, `git ls-files` lists 94 files, and no other one has a shell `#!` line. Reading the first line of each of the 94 takes milliseconds.
+
+Not shell for this check: `zsh` and `fish` scripts (ShellCheck doesn't support them), and scripts for other interpreters (`#!/usr/bin/env node`).
 
 It runs, from the root of the checkout or the snapshot:
 
@@ -65,10 +81,10 @@ ShellCheck's checks change between versions, so a different version locally and 
 
 ### Where it runs
 
-- **Root `npm run check`** runs `npm run lint:shell` first (`"lint:shell": "sh scripts/lint-shell.sh"` in the root `package.json`). It's fast: a few seconds for about 2,900 lines.
-- **The pre-commit hook** (`.husky/pre-commit`): today it runs checks for `server/`, `app/`, and `scripts/`. It gets a fourth case: when anything under `scripts/` or `.husky/` is staged, it prints `pre-commit: shell files have staged changes, running ShellCheck on the staged content` and runs `sh "$snapshot/scripts/lint-shell.sh"` from the snapshot's root. That needs no `node_modules`, so a change to `.husky/` alone doesn't need the root `node_modules`; a change under `scripts/` still runs `test:scripts` after it, as now. ShellCheck runs first, since it's much faster.
+- **Root `npm run check`** runs `npm run lint:shell` first (`"lint:shell": "bash scripts/lint-shell.sh"` in the root `package.json`). It's fast: 1.6 seconds for today's 2,933 lines (measured 2026-11-29).
+- **The pre-commit hook** (`.husky/pre-commit`): today it runs checks for `server/`, `app/`, and `scripts/`, and makes its snapshot only when one of those has staged changes. It gets a fourth step that runs on **every commit**: it makes the snapshot, prints `pre-commit: running ShellCheck on the staged content`, and runs `bash "$snapshot/scripts/lint-shell.sh"` from the snapshot's root, before the other checks, since it's the fastest. Every commit, because a shell file can now be anywhere and named anything, so only `lint-shell.sh` knows which files are shell; it costs 1.6 seconds, and needs no `node_modules`. A change under `scripts/` still runs `test:scripts` after it, as now. A commit made in a checkout without ShellCheck 0.11.0 is refused with the install message, docs-only commits included: the user's task below installs it, and clones made only to run reviewers don't install the hooks (they never run `npm install`).
 - **CI:** the `scripts` job in `.github/workflows/ci.yml` gets two steps before `npm run test:scripts`: download and check ShellCheck 0.11.0 into `$RUNNER_TEMP`, add it to `PATH` (`$GITHUB_PATH`), then `npm run lint:shell`. No new permissions, no new action. So the test cases that need the real ShellCheck run in CI.
-- **The runner:** its checks run the root `npm run check` in the sandbox, so they run `lint:shell` too. The sandbox has no network, but ShellCheck is a binary on the host, readable inside it. `scripts/agent-run.sh check` adds a line for it: it runs `scripts/lint-shell.sh --version-only` from the script's own folder, and prints `ok: shellcheck 0.11.0` or `FAIL:` and that script's message. So a missing or wrong ShellCheck fails at setup, not as three failed tries. Setup reads the pin of the checkout the runner runs from, and the build uses `origin/main`'s, which can be newer just after a pin change. Then the build's checks fail on all 3 tries with `lint-shell`'s version message, and the runner stops for help with that output, which says what to install. The build doesn't check the pin a second time: a pin change's PR updates the dev machine too ("The version").
+- **The runner:** its checks run the root `npm run check` in the sandbox, so they run `lint:shell` too. The sandbox has no network, but ShellCheck is a binary on the host, readable inside it. `scripts/agent-run.sh check` adds a line for it: it runs `bash scripts/lint-shell.sh --version-only` from the script's own folder, and prints `ok: shellcheck 0.11.0` or `FAIL:` and that script's message. So a missing or wrong ShellCheck fails at setup, not as three failed tries. Setup reads the pin of the checkout the runner runs from, and the build uses `origin/main`'s, which can be newer just after a pin change. Then the build's checks fail on all 3 tries with `lint-shell`'s version message, and the runner stops for help with that output, which says what to install. The build doesn't check the pin a second time: a pin change's PR updates the dev machine too ("The version").
 
 ### Today's findings
 
@@ -94,41 +110,49 @@ So 20 to fix or disable after the shell directives, well under 100: they fit thi
 - **Failure modes:** GitHub's releases unreachable in CI: the step fails, and a rerun fixes it. ShellCheck missing or another version locally: `lint:shell` exits 10 with its message, and the hook refuses the commit. A finding: exit 1 with the findings, and the hook refuses the commit, as for a failing test. ShellCheck's own error (an unreadable file): its status, 2 to 4, and its message.
 - **The project's rules:** rule 3, the spec docs in the same PR, each with a line in its Changes section: [`docs/devops.md`](../devops.md) (the CI table, "Run the tests", and a ShellCheck line in its setup); the runner's spec, [`docs/features/0007-agent-runner.md`](../features/0007-agent-runner.md) (its setup check, its implementation map's CI job and hook lines, and its acceptance checks' list of stubbed commands, which gains `shellcheck`); and the ticket system's spec, [`docs/features/0008-ticket-system.md`](../features/0008-ticket-system.md) (its line on what `npm run test:scripts` runs, which gains the new test). Rule 5, as above. Rules 1, 2, and 4 don't apply.
 - **Known gaps:**
-  - actionlint runs ShellCheck on workflows' `run:` steps when it finds it on `PATH`. The repo's documented actionlint command runs in a container without ShellCheck, so those steps stay unchecked.
+  - Workflows' `run:` steps aren't checked by this ticket. actionlint runs ShellCheck on them, and the image in `AGENTS.md`'s actionlint command includes it: checked 2026-11-29 on the cached `docker.io/rhysd/actionlint:latest` (actionlint 1.7.12, `/usr/local/bin/shellcheck` 0.11.0), and today's workflows pass. But that command is run by hand, before workflow changes, and its image isn't pinned, so a later pull can bring another ShellCheck. Running actionlint in CI, pinned, would fit with the zizmor row.
+  - A shell script with neither a shell name nor a shell `#!` line (a file meant to be sourced, named `env` or `functions`) isn't found. Give it a `.sh` name.
   - Shell inside Markdown and the runner's prompts isn't checked.
-  - Git runs the hook in the working tree, not the staged one: a commit that stages a changed `.husky/pre-commit` while the working tree's copy is deleted or different runs the working tree's. CI's `lint:shell` still checks the committed hooks.
+  - Git runs the hook from the working tree, not the staged one: a commit that stages a changed `.husky/pre-commit` while the working tree's copy is deleted or different runs the working tree's. CI's `lint:shell` still checks the committed hooks.
   - When the runner stops for help after 3 failed tries, the draft shows the last try's output; a ShellCheck version message from an earlier try is lost if a later try failed before its checks ran (on uncommitted changes): each try's check output replaces the last in the run folder's `failed.out` (`scripts/agent-run.sh:654`). The setup check, which every run makes first, still reports a wrong version on the machine.
 
 ## Tasks for the user
 
 1. **Don't run the runner** (`scripts/agent-run.sh`) from the ready PR's merge until the building session has claimed this ticket by name (`scripts/ticket.sh claim 0011-shellcheck <agent>`): the runner would claim it, and couldn't push it. The builder checks that the claim is the session's: `git log -1 --format=%B origin/NNNN-shellcheck` after `git fetch` ends with `Claimed-By: <the session's agent name>` (`scripts/ticket.sh list` shows only that a claim exists).
-2. **Install ShellCheck 0.11.0** on the dev machine, before the build starts (the builder needs it for today's findings, and the hook and the runner need it after): `sudo apt install shellcheck`, then `sudo apt-mark hold shellcheck`, so an upgrade can't move it past the pin. The builder checks with `sh scripts/lint-shell.sh --version-only`, which prints nothing and exits 0.
+2. **Install ShellCheck 0.11.0** on the dev machine, before the build starts (the builder needs it for today's findings, and the hook and the runner need it after): `sudo apt install shellcheck`, then `sudo apt-mark hold shellcheck`, so an upgrade can't move it past the pin. Done 2026-11-29. The builder checks with `bash scripts/lint-shell.sh --version-only`, which prints nothing and exits 0.
 
 ## Implementation map
 
-- `scripts/lint-shell.sh` (new): the file list, the version check, and the ShellCheck call.
+- `scripts/lint-shell.sh` (new, bash): the candidates, the shell-file rules and their exceptions, the version check, and the ShellCheck call.
 - `scripts/test/lint-shell.test.sh` (new): checks 2 to 6 below, run by `npm run test:scripts`.
 - `package.json`: `lint:shell`, `check` runs it first, and `test:scripts` runs the new test.
-- `.husky/pre-commit`: the fourth case. `.husky/pre-commit` and `.husky/commit-msg`: `# shellcheck shell=sh`.
+- `.husky/pre-commit`: the ShellCheck step on every commit, and the snapshot made every time. `.husky/pre-commit` and `.husky/commit-msg`: `# shellcheck shell=sh`.
 - `.github/workflows/ci.yml`: the two steps in the `scripts` job.
 - `scripts/agent-run.sh`: the `shellcheck` line in `check`. `scripts/test/agent-run.test.sh`: a `shellcheck` stub that prints `version: 0.11.0`, beside the other stubs, so its cases pass on a machine without ShellCheck, and check 7.
 - The shell files themselves: the fixes and disable comments for today's findings.
+- `docs/backlog/0010-agent-pr-reviews.md` (ready, not built): its fixture's note, which says the fixture escapes ShellCheck by not being named `.sh`, says instead that it's under `scripts/test/fixtures/`, which this check skips (done in this ticket's ready PR).
 - `docs/devops.md`, `docs/features/0007-agent-runner.md`: as in "The project's rules". `docs/backlog/agent-timer.md` (part 3's design, not built): its `install` copies `scripts/lint-shell.sh` beside `agent-run.sh`, since the runner's setup check runs it from its own folder. `README.md`: the hook's description ("The checks run automatically") and ShellCheck in its setup. `AGENTS.md`: "Verify", whose `npm run check` comment then lists ShellCheck and the scripts' tests.
 
 ## Acceptance checks
 
 1. **Today's code is clean:** on the PR's branch, `npm run lint:shell` exits 0, locally and in CI: the `scripts` job's log shows the ShellCheck 0.11.0 download checked, and `lint:shell` with no findings.
-2. **A finding fails:** in `scripts/test/lint-shell.test.sh`, a scratch tree with `scripts/x.sh` holding the two lines `#!/bin/sh` and `cp $1 /tmp` makes `lint-shell.sh` exit 1 and print a line ending `[SC2086]`. The same with a scratch `.husky/pre-commit` holding `# shellcheck shell=sh` and `cp $1 /tmp`. A scratch tree with only clean files exits 0. These cases need the real ShellCheck 0.11.0, and print `skip N` without it, as the `bwrap` cases do; CI has it, so they run there.
+2. **A finding fails:** in `scripts/test/lint-shell.test.sh`, in a scratch git repo with the files committed, `scripts/x.sh` holding the two lines `#!/bin/sh` and `cp $1 /tmp` makes `lint-shell.sh` exit 1 and print a line ending `[SC2086]`. The same with a scratch `.husky/pre-commit` holding `# shellcheck shell=sh` and `cp $1 /tmp`. A scratch repo with only clean files exits 0. These cases, and those of checks 3 to 6 that run ShellCheck, need the real ShellCheck 0.11.0, and print `skip N` without it, as the `bwrap` cases do; CI has it, so they run there.
+   - **Found anywhere:** the same finding in each of `tools/a.sh`, `app/b.bash`, an extensionless `bin/c` starting `#!/usr/bin/env bash`, `bin/d` starting `#!/bin/bash -e`, `bin/e` starting `#!/usr/bin/env -S sh -eu`, `my dir/f.sh` (a space), and a `.sh` whose name has a new line: each is reported, once.
+   - **Not shell, not checked:** `bin/g` starting `#!/usr/bin/env node`, `bin/h` starting `#!/bin/zsh`, a `notes.txt`, and `scripts/test/fixtures/i/j.fixture` and `scripts/test/fixtures/k.sh`, each holding the finding: none is reported, and the run exits 0.
+   - **Ignored and untracked:** in the scratch repo, an untracked `new.sh` with the finding is reported; the same file listed in `.gitignore` isn't, and neither is one in `node_modules/`.
+   - **The snapshot:** the scratch repo's index exported with `git checkout-index --all --prefix=<dir>/` (no `.git`), plus a `node_modules` symlink to a folder with a bad `.sh`, gives the same findings as the repo itself, and none from `node_modules`.
 3. **A disable covers one command:** a scratch `scripts/y.sh` holding `#!/bin/sh`, `echo start`, `# shellcheck disable=SC2086 # reason`, `cp $1 /tmp`, and `cp $2 /tmp`, in that order, exits 1 with exactly one `[SC2086]` line, for line 5 (`cp $2`), and none for line 4.
 4. **Local settings can't hide a finding, or break the version probe:** with `SHELLCHECK_OPTS=--not-an-option`, `--version-only` still exits 0. With `SHELLCHECK_OPTS=--exclude=SC2086` in the environment, and a `.shellcheckrc` with `disable=SC2086` in the scratch tree, the check 2 tree still exits 1 with `[SC2086]`.
-5. **The version:** with a `shellcheck` stub first on `PATH` that prints `version: 0.9.0`, it exits 10 with the message, in both modes, and the stub is called only with `--version`. With no `shellcheck` on `PATH`, the same with "found none". The test gets a `PATH` without ShellCheck from a scratch bin folder of links to each command the script needs (`sh`, `find`, `env`, and the like), and nothing else.
-6. **`.husky/_` is skipped:** a scratch `.husky/_/h` with a finding doesn't fail it.
+5. **The version:** with a `shellcheck` stub first on `PATH` that prints `version: 0.9.0`, it exits 10 with the message, in both modes, and the stub is called only with `--version`. With no `shellcheck` on `PATH`, the same with "found none". The test gets a `PATH` without ShellCheck from a scratch bin folder of links to each command the script needs (`bash`, `git`, `find`, `env`, and the like), and nothing else.
+6. **`.husky/_` is skipped:** a scratch `.husky/_/h` with a finding doesn't fail it, in the snapshot and in a repo whose `.husky/_/.gitignore` is missing.
 7. **The runner's setup:** in `scripts/test/agent-run.test.sh`, `scripts/agent-run.sh check` with the `shellcheck` stub printing `version: 0.9.0` reports `FAIL:` and the message, and exits 1; with the stub printing `version: 0.11.0`, its line says `ok: shellcheck 0.11.0`.
 8. **The hook,** by hand on the branch, with the output in the PR (the hook isn't under test today), in a scratch clone with the hooks installed:
    - a finding staged in `.husky/pre-commit`: the commit fails and prints the finding;
+   - a finding staged in a new `tools/x.sh`, outside `scripts/`: the commit fails and prints it;
    - a finding staged in a script, then fixed only in the working tree: the commit still fails, since the hook checks what's staged;
    - the reverse, a clean file staged and a finding only in the working tree: the commit succeeds;
-   - only `server/` staged, with a failing server test: the commit fails on the server's check, and the hook's ShellCheck line isn't in its output. The same for `app/` with a lint error. So the new case doesn't stop the others running.
+   - only a doc staged: the hook prints its ShellCheck line, and the commit succeeds;
+   - only `server/` staged, with a failing server test: the ShellCheck line is in the output, and the commit then fails on the server's check. The same for `app/` with a lint error. So the new step doesn't stop the others running.
 9. `npm run check` passes locally, and every CI job on the PR is green.
 
 ## Readiness review
@@ -189,6 +213,7 @@ Refined 2026-11-26 by Claude Code (claude-opus-5-5), while the user was away. Th
   - Codex 3 (blocking): check 8's `server/`-only case would pass with the old checks gone. Done: fixed, a failing server test and app lint must still fail the commit.
   - Dropped: 0.
 - **Approved by the user:** 2026-11-29
+- **Changed after approval, in the ready PR, at the user's request** (2026-11-29): the user asked what happens to shell scripts added outside `scripts/` and `.husky/` later. Now every shell script in the repo is checked, found by name or by its `#!` line, with `scripts/test/fixtures/` skipped ("The files checked"); `lint-shell.sh` is bash, for file names; the hook runs it on every commit; checks 2, 5, 6, and 8 gain the cases. Also corrected: actionlint's image does include ShellCheck (a known gap said it didn't). The user approves again before merging.
 
 ## Decisions made for this ticket
 
@@ -196,4 +221,5 @@ Refined 2026-11-26 by Claude Code (claude-opus-5-5), while the user was away. Th
 - **apt, held at 0.11.0** (Q2, 2026-11-27): `sudo apt install shellcheck && sudo apt-mark hold shellcheck` on the dev machine; CI downloads the same release and checks its SHA-256; `lint-shell.sh` refuses any other version.
 - **Every severity counts** (Q3, 2026-11-27), `style` included.
 - **Today's findings are fixed, or disabled on their line with the reason** (Q4, 2026-11-27); never a file-wide or repo-wide disable.
-- **ShellCheck is installed before the ticket is marked ready** (Q5, 2026-11-27), so today's findings can be counted first. The user runs the two commands; the count goes under "Today's findings".
+- **ShellCheck is installed before the ticket is marked ready** (Q5, 2026-11-27), so today's findings can be counted first. The user installed it on 2026-11-29; the count is under "Today's findings".
+- **Every shell script in the repo is checked, wherever it is** (2026-11-29, the user's question, with option B): by its name (`.sh`, `.bash`), by its place (`.husky/`), or by a shell `#!` line, except the test fixtures under `scripts/test/fixtures/`.

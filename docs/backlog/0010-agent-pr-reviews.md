@@ -69,7 +69,7 @@ What doesn't change: Qodo still reviews every PR, as now, until "Ask Qodo once p
 - The clone's `git status --porcelain --ignored` was the same after.
 - `bash -c 'exec /bin/true "$(head -c 200000 /dev/zero | tr "\0" a)"'`: "Argument list too long", exit 126; 100,000 characters: exit 0.
 
-**The fixture,** `scripts/test/fixtures/agent-review/sum.fixture` (new, used by check 9; not named `.sh`, so the planned ShellCheck check, which lints every `.sh` under `scripts/`, doesn't fail on its deliberate bugs), exactly:
+**The fixture,** `scripts/test/fixtures/agent-review/sum.fixture` (new, used by check 9; it's under `scripts/test/fixtures/`, which ticket 0011's ShellCheck check skips, so its deliberate bugs don't fail it), exactly:
 
 ```sh
 #!/bin/sh
