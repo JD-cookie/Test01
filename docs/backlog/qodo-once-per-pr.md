@@ -8,7 +8,7 @@ From [the research on cheaper reviews](review-tools-research.md), item 3. It was
 
 **Today:** Qodo reviews a PR when it opens and again on every push ("Review every push", on by default). Each fix pushed for one of its findings starts another review, so the PRs with the most rounds cost the most: PR #22 was reviewed 9 times, and PR #29 (ticket 0010) about 7. Qodo is paid now, and the pace of PRs will grow as the runner takes over. Ticket 0010 added a review by our own agents before the PR opens, on the subscriptions already paid for, so most obvious problems are found before Qodo sees the PR.
 
-**Wanted:** Qodo reviews a PR only when asked, with a `/agentic_review` comment, and the agent that builds a ticket asks once, at the end: after our agents' review is checked and its findings fixed, and CI is green. Qodo's findings get one round of fixes, and Qodo is asked one more, last time only when the branch's own commits changed code outside `docs/` after its review, fixes or not (Q3). So a PR gets one Qodo review, or two at most, instead of one per push.
+**Wanted:** Qodo reviews a PR only when asked, with a `/agentic_review` comment, and the agent that builds a ticket asks once, at the end: after our agents' review is checked and its findings fixed, and CI is green. Qodo's findings get one round of fixes, and Qodo is asked one more, last time only when code outside `docs/` changed after its review, fixes or not (Q3). So a PR gets one Qodo review, or two at most, instead of one per push.
 
 It's for the user: the same Qodo review on each PR, for a fraction of the reviews.
 
@@ -76,24 +76,21 @@ Only the agent that holds the ticket's claim asks on its PR, so two sessions nev
    - **A review naming another commit than the noted head** (someone pushed anyway): it counts as the request's answer. Handle its findings; the commits after it are covered only by "Ask once more".
    - **Findings:** fix or answer each, as now, in new commits.
    - **No findings:** go on to the Delivery and review section, as now.
-4. **Ask once more, only if code changed after the review,** and only after the first request: if the branch's own commits since the reviewed commit change any file outside `docs/`, whether they fix Qodo's findings or not (a CI fix, a later change: code Qodo hasn't seen), count the requests again (as in 1) right before posting, and ask as in 2 only if there's still just one, when the PR is ready for Qodo again; then handle the answer as in 3. If someone else has posted the second already, it's the second: handle its answer as in 3, and don't post. That's the last: never a third request. The second review's findings are fixed or answered, and their fixes aren't reviewed by Qodo again. "The branch's own commits" leaves out what a merge of `main` brings, which was reviewed in its own PRs, but not a merged topic branch's commits that aren't on `origin/main`, nor what the merge itself adds, such as code written to resolve a conflict. A file counts as added by the merge when it differs from every parent (a merge's combined diff, `git diff-tree --cc`) and from Git's own merge of the parents (`git merge-tree --write-tree`, Git 2.38 or later): a clean merge that only combines both sides' edits to one file doesn't count.
+4. **Ask once more, only if code changed after the review,** and only after the first request: if code outside `docs/` changed since the reviewed commit, whether it fixes Qodo's findings or not (a CI fix, a later change: code Qodo hasn't seen), count the requests again (as in 1) right before posting, and ask as in 2 only if there's still just one, when the PR is ready for Qodo again; then handle the answer as in 3. If someone else has posted the second already, it's the second: handle its answer as in 3, and don't post. That's the last: never a third request. The second review's findings are fixed or answered, and their fixes aren't reviewed by Qodo again. "Code changed" leaves out what a merge of `main` brings, which was reviewed in its own PRs. The test compares the PR's head with what the reviewed commit would be with the same `main` in it: Git's own merge (`git merge-tree --write-tree`, Git 2.38 or later) of the reviewed commit and the newest `main` commit the head contains (`git merge-base HEAD origin/main`). Any difference outside `docs/` is code Qodo hasn't seen: a fix, a merged topic branch, code written to resolve a conflict. A conflict resolved by keeping the branch's side counts too (Git's own merge has conflict markers there): that asks once more than strictly needed, the safe way.
 
    ```sh
    r=<reviewed sha>
-   git fetch -q origin
-   {
-     git log --first-parent --no-merges --format= --name-only "$r"..HEAD -- . ':!docs/'
-     git log --first-parent --merges --format=%H "$r"..HEAD | while read -r m; do
-       git log --no-merges --format= --name-only "$m^2" --not "$m^1" origin/main -- . ':!docs/'
-       auto=$(git merge-tree --write-tree --no-messages "$m^1" "$m^2" | head -n 1)
-       git diff-tree --cc --no-commit-id --name-only -r "$m" -- . ':!docs/' | while read -r f; do
-         git diff --quiet "$auto" "$m" -- "$f" || echo "$f"
-       done
-     done
-   } | grep -q .
+   (
+     git fetch -q origin || exit 2
+     base=$(git merge-base HEAD origin/main) || exit 2
+     auto=$(git merge-tree --write-tree --no-messages "$r" "$base" | head -n 1)
+     git cat-file -e "$auto^{tree}" 2>/dev/null || exit 2
+     git diff --quiet "$auto" HEAD -- . ':!docs/'
+     case $? in 0) exit 1 ;; 1) exit 0 ;; *) exit 2 ;; esac
+   )
    ```
 
-   It succeeds (exit 0) when there's a change to ask about. Probed 2026-11-29 in a scratch repo: after the reviewed commit, a merge of a `main` that added a script, then a fix commit to `docs/x.md`: exit 1 (don't ask; a plain `git diff <reviewed> HEAD -- . ':!docs/'` would have said ask); then a fix commit to `a.txt`: exit 0 (ask). And, with the merge part: a merge whose conflict in `a.sh` was resolved with new text: exit 0 (ask; `diff-tree --cc` lists `a.sh`); the same merge resolved by keeping the branch's side: exit 1. Probed again 2026-11-30 (Git 2.53), all nine cases of check 3 as expected; the round-4 version wrongly said ask for a clean merge of `main` that edited other lines of a file the branch changed, and for a merged topic branch that changed only `docs/`.
+   It exits 0 when there's code to ask about, 1 when there isn't, and 2 when the test itself failed (a fetch, a missing commit): then tell the user, and don't post. The subshell keeps `exit` from closing the agent's shell. Probed 2026-11-30 (Git 2.53) in scratch repos, all ten cases of check 3 as expected. Earlier versions, from rounds 1 to 5, walked the branch's commits and merges one by one, and each round found a case they got wrong (a merge of `main`, a conflict's resolution, a topic branch, a clean merge of edits to one file); the comparison with Git's own merge covers them all at once.
 
 5. **Before handing the PR back for the merge,** after every later push (a CI fix, the user's comments, a merge of `main`), check 4 again against the PR's head, while only one request has been made: code changed after the review gets the second request then, so it isn't merged unseen. After the second request, later code changes aren't reviewed by Qodo; the Delivery and review section names them.
 
@@ -133,7 +130,7 @@ Only the agent that holds the ticket's claim asks on its PR, so two sessions nev
 
 1. **The file:** `.pr_agent.toml` at the repo root is valid TOML with the two keys: `python3 -c 'import tomllib; c = tomllib.load(open(".pr_agent.toml", "rb"))["github_app"]; assert c == {"pr_commands": ["/agentic_describe"], "handle_push_trigger": False}, c'` exits 0, in the PR's body.
 2. **The skill and the docs say it:** `grep -c` in the PR's body shows each of these: `next-ticket`'s step 4 has "Ask Qodo once", the request-count command, `gh pr comment <n> --body /agentic_review`, the marker `<!-- https://github.com/JD-cookie/Test01/commit/`, and the `git log --first-parent --no-merges` test; `refine-ticket`'s step 9 says a ready PR doesn't ask Qodo; `AGENTS.md`, `docs/devops.md`, and the 0003, 0007, and 0010 specs each mention `/agentic_review`. (Skill text can't run on its own; checks 6 and 7 are its runs on real PRs.)
-3. **The second-and-last test:** in a scratch repo, the test of "Ask once more" exits 1 after a clean merge of a `main` that adds a script plus a fix to `docs/x.md`, 0 after a further fix to a file outside `docs/`, 0 after a merge whose conflict in a script was resolved with new text, 1 after the same merge resolved by keeping the branch's side, 0 after a clean merge of a topic branch (not on `main`) that adds a script, 1 after the same topic once it's on `main`, 1 after a merged topic branch that changes only `docs/`, 1 after a clean merge of a `main` that edited other lines of a script the branch changed, and 0 after a clean merge in which the merge commit itself adds code. The commands and the exits go in the PR's body.
+3. **The second-and-last test:** in a scratch repo, the test of "Ask once more" exits 1 after a clean merge of a `main` that adds a script plus a fix to `docs/x.md`, 0 after a further fix to a file outside `docs/`, 0 after a merge whose conflict in a script was resolved with new text, 0 after the same merge resolved by keeping the branch's side (the safe way), 0 after a clean merge of a topic branch (not on `main`) that adds a script, 1 after the same topic once it's on `main`, 1 after a merged topic branch that changes only `docs/`, 1 after a clean merge of a `main` that edited other lines of a script the branch changed, 0 after a clean merge in which the merge commit itself adds code, and 2 with a reviewed sha that doesn't exist. The commands and the exits go in the PR's body.
 4. **The request count and the marker:** the count command prints nothing on PR #29 (no `/agentic_review` comment) and one line on PR #24 (the user's one request; probed 2026-11-29). PR #29's "Code Review by Qodo" comment holds the marker `<!-- https://github.com/JD-cookie/Test01/commit/7db2c6c… -->` for its last head (probed). Read-only `gh api` calls, in the PR's body.
 5. **This PR, CI:** `npm run check` passes and every CI job is green.
 6. **This PR, Qodo:** the file is on its branch only. The builder doesn't ask at first, and records what Qodo does, with comment ids and times, in the ticket doc's Delivery and review section:
@@ -205,8 +202,9 @@ Refined 2026-11-29 by Claude Code (claude-opus-5-5).
 - **Review round 5:** Codex (gpt-6.2-sol) and opencode (ollama-cloud/deepseek-v4-pro), blocking findings only.
   - Restatements: both match.
   - Codex 1 and opencode 1, 2 (blocking): the implementation map and the backlog row still said "only after code fixes". Done: fixed, both say any code change after the review.
-  - Codex 2 (blocking): a merged topic branch that changes only `docs/` said ask. Done: fixed, a topic branch's own commits that aren't on `main` are listed, with the `docs/` filter.
-  - Codex 3 (blocking, needs a run): a clean merge of `main` that edited other lines of a file the branch changed said ask. Probed: `diff-tree --cc` lists the file. Done: fixed, a merge's file counts only if it also differs from Git's own merge (`git merge-tree --write-tree`); all nine cases probed, in check 3.
+  - Codex 2 (blocking): a merged topic branch that changes only `docs/` said ask. Done: fixed, by the new test below.
+  - Codex 3 (blocking, needs a run): a clean merge of `main` that edited other lines of a file the branch changed said ask. Probed: `diff-tree --cc` lists the file. Done: fixed, by the new test below.
+  - After the round, with the user (2026-11-30): five rounds had blocking findings, so the user chose how to go on: simplify the test, then one more round. The test now compares the head with Git's own merge of the reviewed commit and the `main` the head contains, instead of walking commits and merges (probed: all ten cases of check 3; a conflict resolved by keeping the branch's side now asks, the safe way).
   - Codex 4 (blocking): a resumed session could skip the first review's findings when a second request was already posted. Done: fixed, every request whose answer isn't accounted for is handled, oldest first, and findings that can't be read back go to the user.
   - Codex 5 (blocking): a skip in the windows before the request wasn't a failure of check 7. Done: fixed, a review, a skip, or a "busy working" there all mean the automatic trigger still runs.
   - Dropped: 0.
@@ -216,7 +214,7 @@ Refined 2026-11-29 by Claude Code (claude-opus-5-5).
 All answered by the user on 2026-11-29 ("Yes" to the recommended answers):
 - **The trigger is in the repo** (Q1): `.pr_agent.toml`, versioned and reviewed in a PR, and above the portal in Qodo's precedence. No portal task, unless check 5 shows it isn't enough.
 - **Ask when the PR is ready for Qodo** (Q2): our agents' findings handled, the branch up to date with `main`, and CI green on its head. So Qodo reviews what will merge.
-- **One more, last review only when code changed after the review** (Q3, restated and answered on 2026-11-30): if the branch's own commits since the reviewed commit change files outside `docs/`, whether they fix Qodo's findings or not (a CI fix, a change the user asked for), ask once more; never a third. A merge of `main` doesn't count. On PR #29, Qodo's second review found a high-severity bug in a fix; docs-only changes aren't worth a review. Limiting it to fixes would need someone to sort commits into fixes and not, and would let other code merge unseen while a request is left.
+- **One more, last review only when code changed after the review** (Q3, restated and answered on 2026-11-30): if code outside `docs/` changed since the reviewed commit, whether it fixes Qodo's findings or not (a CI fix, a change the user asked for), ask once more; never a third. A merge of `main` doesn't count. On PR #29, Qodo's second review found a high-severity bug in a fix; docs-only changes aren't worth a review. Limiting it to fixes would need someone to sort commits into fixes and not, and would let other code merge unseen while a request is left.
 - **The runner's PRs are asked for by hand** (Q4), by the user, until ticket 0009 has the runner ask: that would need code, and Qodo's docs don't say whether it answers a bot's comment.
 - **`refine-ticket`'s ready PRs don't ask Qodo** (Q5): they're docs-only, already reviewed by two agents, and Qodo has skipped every one as trivial.
 - **A skip, a notice, or no answer goes to the user** (Q6), who decides; the agent doesn't ask again. This writes down the user's standing instruction.
