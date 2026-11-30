@@ -110,10 +110,15 @@ cp "$run/policy.json" "$clone/opencode.json" || setup_failed "couldn't write the
 # ---- 6. Before (the baseline comes before anything else runs in the clone) -----------------------
 
 st() { git -C "$1" --no-optional-locks status --porcelain --ignored; }
+# hash_files <out>: the SHA-256 and path of every regular file in the clone, its .git included
+# (.git/index aside, which a reviewer's own git status may refresh), NUL-terminated. By content,
+# not by time: git "freshens" a pack it already has by touching it, which changes nothing.
+hash_files() {
+  (cd "$clone" && find . -type f ! -path ./.git/index -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum -z --) >"$1"
+}
 st "$clone" >"$run/clone.before"
 st "$checkout" >"$run/checkout.before"
-(cd "$clone" && find .git -type f | LC_ALL=C sort) >"$run/git-files.before"
-touch "$run/started"
+hash_files "$run/files.before" || setup_failed "couldn't read the clone's files"
 
 # The policy opencode will really use: after the defaults, the last "* * deny" must be followed
 # only by denies and by allows of read, grep, glob, and list.
@@ -182,13 +187,17 @@ fi
 # ---- 9. After -------------------------------------------------------------------------------------
 
 writes=()
-while IFS= read -r -d '' f; do
-  writes+=("clone: ${f#./} was written")
-done < <(cd "$clone" && find . -newer "$run/started" -type f ! -path ./.git/index -print0 2>/dev/null)
-(cd "$clone" && find .git -type f | LC_ALL=C sort) >"$run/git-files.after"
-while IFS= read -r f; do
-  writes+=("clone: $f was deleted")
-done < <(LC_ALL=C comm -23 "$run/git-files.before" "$run/git-files.after")
+hash_files "$run/files.after"
+# Each record is "<64 hex digits>  ./<path>".
+declare -A before_hash=() after_hash=()
+while IFS= read -r -d '' line; do before_hash[${line:66}]=${line:0:64}; done <"$run/files.before"
+while IFS= read -r -d '' line; do after_hash[${line:66}]=${line:0:64}; done <"$run/files.after"
+for f in "${!after_hash[@]}"; do
+  [ "${before_hash[$f]-}" = "${after_hash[$f]}" ] || writes+=("clone: ${f#./} was written")
+done
+for f in "${!before_hash[@]}"; do
+  [ -n "${after_hash[$f]+x}" ] || writes+=("clone: ${f#./} was deleted")
+done
 st "$clone" >"$run/clone.after"
 if ! cmp -s "$run/clone.before" "$run/clone.after"; then
   writes+=("clone: git status changed: $(diff "$run/clone.before" "$run/clone.after" | sed -n 's/^[<>] //p' | tr '\n' ' ')")

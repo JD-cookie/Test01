@@ -445,6 +445,13 @@ write_case "the clone's .git/config deleted" codex 'rm .git/config' ".git/config
 write_case "opencode's policy check writes in the clone" opencode-debug 'touch probe.txt' "probe.txt"
 # shellcheck disable=SC2016 # expanded by the stub, which knows the checkout
 write_case "claude writes a new file in the checkout" claude 'touch "$STUB_CHECKOUT/new.txt"' "checkout: git status changed"
+# A pack touched, as git does when it "freshens" one it already has, isn't a write.
+setup
+act codex <<'EOF'
+touch .git/objects/pack/*.pack
+EOF
+review
+expect "a freshened pack: exit 0 (was $rc)" [ "$rc" -eq 0 ]
 # A branch that tracks opencode.json as a symlink to a file outside the clone.
 setup
 echo outside >"$T/outside.json"
