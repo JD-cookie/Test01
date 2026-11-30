@@ -148,6 +148,8 @@ if [ "$real" = yes ]; then
   put "$r" forms/s2 '#!/usr/bin/env -u X LC_ALL=C bash' "$BAD"
   put "$r" forms/s3 '#!/usr/bin/env -iS bash' "$BAD"
   put "$r" forms/s4 '#!/bin/busybox sh' "$BAD"
+  put "$r" forms/s5 "#!/usr/bin/env -S FOO='a b' bash" "$BAD"
+  put "$r" forms/s6 '#!/usr/bin/env -S "X=1 2" X\ Y=3 sh' "$BAD"
   put "$r" tools/node_modules '#!/bin/sh' "$BAD"
   put "$r" vendor/node_modules/m/n.sh '#!/bin/sh' "$BAD"
   commit "$r"
@@ -155,7 +157,7 @@ if [ "$real" = yes ]; then
   lint_in "$r"
   cp "$T/out" "$T/repo.out"
   expect "found anywhere: exit 1 (was $rc)" [ "$rc" -eq 1 ]
-  for p in tools/a.sh app/b.bash bin/c bin/d bin/e "my dir/f.sh" "$nl" --dash.sh - forms/s1 forms/s2 forms/s3 forms/s4 tools/node_modules; do
+  for p in tools/a.sh app/b.bash bin/c bin/d bin/e "my dir/f.sh" "$nl" --dash.sh - forms/s1 forms/s2 forms/s3 forms/s4 forms/s5 forms/s6 tools/node_modules; do
     expect "found anywhere: $p reported once" reported "$p"
   done
   expect "names: q.sh, with no #! line, reports SC2148" grep -q '^\./q\.sh:1:1: .*\[SC2148\]$' "$T/out"
@@ -282,6 +284,25 @@ rc=0
 expect "listing fails: exit 11 (was $rc)" [ "$rc" -eq 11 ]
 expect "listing fails: the message" grep -q "^lint-shell: couldn't list the files to check: git ls-files: fatal: something broke" "$T/out"
 expect "listing fails: shellcheck's only call is --version" [ "$(cat "$T/calls" 2>/dev/null)" = --version ]
+# A realpath that fails, and a candidate that can't be opened: exit 11 too, not a skipped file.
+mkdir -p "$T/rp" "$T/sc"
+cp "$T/bin/shellcheck" "$T/sc/"
+printf '#!/bin/sh\necho "realpath: broken" >&2\nexit 1\n' >"$T/rp/realpath"
+chmod +x "$T/rp/realpath"
+rm -f "$T/calls"
+rc=0
+(cd "$r" && STUB_CALLS=$T/calls PATH="$T/rp:$T/sc:$PATH" bash "$lint") >"$T/out" 2>&1 || rc=$?
+expect "realpath fails: exit 11 (was $rc)" [ "$rc" -eq 11 ]
+expect "realpath fails: the message" grep -q "^lint-shell: couldn't list the files to check: realpath x.sh: realpath: broken" "$T/out"
+expect "realpath fails: shellcheck's only call is --version" [ "$(cat "$T/calls" 2>/dev/null)" = --version ]
+if [ "$(id -u)" -ne 0 ]; then
+  chmod 000 "$r/x.sh"
+  rc=0
+  (cd "$r" && STUB_CALLS=$T/calls PATH="$T/sc:$PATH" bash "$lint") >"$T/out" 2>&1 || rc=$?
+  chmod 644 "$r/x.sh"
+  expect "an unreadable file: exit 11 (was $rc)" [ "$rc" -eq 11 ]
+  expect "an unreadable file: the message" grep -qx "lint-shell: couldn't list the files to check: can't read x.sh" "$T/out"
+fi
 result 2 "a finding fails, in every kind of file, and only shell files are checked"
 
 # ---- 3. A disable covers one command ----------------------------------------------------------

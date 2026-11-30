@@ -77,12 +77,44 @@ mapfile -d '' -t candidates <"$tmp/sorted"
 
 root=$(pwd -P)
 
+# split_words <text>: sets the caller's words to the text's words, split on spaces and tabs, with
+# the quotes env -S reads: '...' keeps what's inside, and in "..." and outside quotes a backslash
+# keeps the next character. So #!/usr/bin/env -S FOO='a b' bash has the words -S, FOO=a b, and
+# bash. Nothing is evaluated.
+split_words() {
+  local s=$1 w='' c='' q='' have=no k=0
+  words=()
+  while [ "$k" -lt "${#s}" ]; do
+    c=${s:k:1}
+    k=$((k + 1))
+    if [ "$q" = "'" ]; then
+      if [ "$c" = "'" ]; then q=; else w+=$c; fi
+    elif [ "$q" = '"' ]; then
+      case $c in
+        '"') q= ;;
+        \\) w+=${s:k:1}; k=$((k + 1)) ;;
+        *) w+=$c ;;
+      esac
+    else
+      case $c in
+        ' ' | $'\t')
+          if [ "$have" = yes ]; then words+=("$w"); w=; have=no; fi
+          ;;
+        "'" | '"') q=$c; have=yes ;;
+        \\) w+=${s:k:1}; k=$((k + 1)); have=yes ;;
+        *) w+=$c; have=yes ;;
+      esac
+    fi
+  done
+  if [ "$have" = yes ]; then words+=("$w"); fi
+}
+
 # is_shell_shebang <first line>: whether a #! line runs a shell ShellCheck supports. The program
 # is the last part of the first word's path; for env, the first word after it that isn't an
 # option, an option's argument (-u NAME, -C DIR, -a ARG0), or an assignment (NAME=value).
 is_shell_shebang() {
   local words prog i=1 w
-  IFS=$' \t' read -r -a words <<<"${1#\#!}"
+  split_words "${1#\#!}"
   [ "${#words[@]}" -gt 0 ] || return 1
   prog=${words[0]##*/}
   if [ "$prog" = env ]; then
@@ -119,13 +151,17 @@ for p in "${candidates[@]}"; do
   esac
   # A regular file, reached through no symlink: not its own name, not a folder on its path.
   [ -f "./$p" ] && [ ! -L "./$p" ] || continue
-  real=$(realpath -e -- "./$p" 2>/dev/null && printf x) || continue
+  # A regular file always resolves, so a realpath that fails would skip it unchecked: stop.
+  real=$(realpath -e -- "./$p" 2>"$tmp/err" && printf x) || list_failed "realpath $p: $(cat "$tmp/err")"
   real=${real%x}
   [ "${real%$'\n'}" = "$root/$p" ] || continue
 
-  [ -r "./$p" ] || list_failed "can't read $p"
+  # The first line, or as much of it as there is: read's status is 1 at the end of a file
+  # without a new line, too, so only a file that can't be opened is a failure.
   first=
-  IFS= read -r -n 512 first <"./$p" || true
+  opened=no
+  { opened=yes; IFS= read -r -n 512 first || true; } 2>/dev/null <"./$p"
+  [ "$opened" = yes ] || list_failed "can't read $p"
   first=${first%$'\r'}
 
   case $p in
