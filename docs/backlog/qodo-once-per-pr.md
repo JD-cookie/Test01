@@ -12,7 +12,7 @@ From [the research on cheaper reviews](review-tools-research.md), item 3. It was
 
 It's for the user: the same Qodo review on each PR, for a fraction of the reviews.
 
-**What doesn't change:** every PR that changes code still gets a Qodo review, and every finding is still fixed or answered (`AGENTS.md`). Our agents' review (`next-ticket` step 3) and CI are as they are. Qodo's PR summary (`/agentic_describe`) stays automatic. release-please's PRs still get no review (Qodo skips bots' PRs).
+**What doesn't change:** every PR that changes code is still asked for a Qodo review, and every finding is still fixed or answered (`AGENTS.md`); when Qodo declines (a skip or a notice), the user decides, as today. Our agents' review (`next-ticket` step 3) and CI are as they are. Qodo's PR summary (`/agentic_describe`) stays automatic. release-please's PRs still get no review: Qodo is set to skip that App's PRs (its exclusion list, "Setup" task 3 in `docs/features/0007-agent-runner.md`), and nobody asks.
 
 ### Out of scope
 
@@ -24,7 +24,16 @@ It's for the user: the same Qodo review on each PR, for a fraction of the review
 ## Concepts
 
 - **Asking Qodo:** a PR comment whose text is exactly `/agentic_review`. Qodo answers it "regardless of your Code review trigger setting" ([use Qodo in PRs](https://docs.qodo.ai/code-review/use-qodo-in-prs)).
-- **Ready for Qodo:** a PR whose branch has had our agents' review (with its findings fixed or answered), is up to date with `main`, and whose CI checks have all passed on its head.
+- **A request:** an issue comment on the PR, by anyone, whose body is `/agentic_review` once leading and trailing white space is trimmed. The number of requests so far is counted from the PR itself, not remembered, so a session that resumes, or a post whose result was lost, can't ask twice:
+
+  ```sh
+  gh api --paginate "repos/JD-cookie/Test01/issues/<n>/comments?per_page=100" \
+    --jq '.[] | select(.body | gsub("^\\s+|\\s+$"; "") == "/agentic_review") | .created_at'
+  ```
+
+  One line per request. A PR gets at most two (the second only as "Ask once more" says).
+- **Qodo's answer to a request:** Qodo's issue comment (by `qodo-code-review[bot]`) whose body contains `<h3>Code Review by Qodo</h3>` and the marker `<!-- https://github.com/JD-cookie/Test01/commit/<sha> -->`, for the head the request was made on, and that was updated after the request (`updated_at`). That's the review, with the commit it reviewed. Its other comment, `<h3>PR Summary by Qodo</h3>`, names a commit too and isn't an answer (both as ticket 0009's design records, `docs/backlog/agent-review-rounds.md`, "Wait for the review"). A skip or a notice (below) after the request is an answer too.
+- **Ready for Qodo:** CI's checks have all passed on the PR's head (`gh pr checks <n>` lists at least one, none pending or failed), the branch is up to date with `main` (`git merge-base --is-ancestor origin/main HEAD` after `git fetch origin`), and, for a PR built with `next-ticket`, step 3's agent review is done: it exited 0 and its findings are fixed or answered, or it failed twice and the PR's body says so (step 3's rule), or it was 3 (nothing to review). For other PRs, see "Other PRs".
 - **A skip or a notice:** a Qodo comment that says no review is coming: "Qodo did not complete this review — the change was judged trivial" (seen on PRs #24, #26, #27), a `<!-- qodo:billing-blocked -->` comment, or "reviews are paused" (PR #24, when the trial ended).
 
 ## Processing
@@ -50,57 +59,91 @@ From Qodo's docs, read 2026-11-29 ([portal configuration](https://docs.qodo.ai/i
 - `handle_push_trigger` (default `false`) gates `push_commands`, which run "when new commits are pushed". The portal's "Review every push" is on today; whether it maps to this key isn't stated, so the file sets it `false` explicitly.
 - A `/agentic_review` comment runs a review "at any time … regardless of your Code review trigger setting".
 
-Not stated in the docs, and so checked on a real PR after this one merges (check 5): which branch's `.pr_agent.toml` Qodo reads (the PR's or `main`'s), and whether a manual review covers the whole PR and updates the existing "Code Review by Qodo" comment, as push reviews do today.
+Not stated in the docs, and so seen on real PRs: which branch's `.pr_agent.toml` Qodo reads, the PR's or `main`'s. This ticket's own PR shows it (check 6): it adds the file on its branch only. If Qodo reviews it on open, as today, it reads `main`'s; if it posts only the summary, it reads the branch's. The PR after the merge, which has the file on both, then shows the trigger works (check 7).
 
 ### In `next-ticket`
 
 Step 4, "Take it through review", gets a new first part, **Ask Qodo once**:
-1. When the PR is ready for Qodo (see Concepts), post one comment, exactly `/agentic_review` (`gh pr comment <n> --body /agentic_review`). Not before: Qodo then reviews what will merge, once.
-2. Check the PR as now (10 minutes, then 30), and read Qodo's whole summary comment.
-3. **A skip or a notice:** don't ask again. Tell the user, with the comment, and wait for their answer: a PR that changes code with no Qodo review is the user's call (Q6).
-4. **Findings:** fix or answer each, as now, in new commits.
-5. **Ask once more, only if the fixes changed code:** if the commits since Qodo's review change any file outside `docs/` (`git diff --quiet <the reviewed head> HEAD -- . ':!docs/'` exits 1), and CI is green again, post `/agentic_review` one more time, and fix or answer its findings. That's the last: never a third. Its new findings are fixed or answered, and their fixes aren't reviewed by Qodo again. If the fixes changed only `docs/`, don't ask.
-6. **No findings:** go on to the Delivery and review section, as now.
+1. **Count the requests so far** (see Concepts). None: go on. One or two already: don't post; go to 3 with the latest request, as a session that resumes.
+2. **When the PR is ready for Qodo,** note its head (`gh pr view <n> --json headRefOid --jq .headRefOid`, which must equal `git rev-parse HEAD`), and post one comment, exactly `/agentic_review` (`gh pr comment <n> --body /agentic_review`). If the command fails, count the requests again before trying again: the comment may have been posted. Push nothing until Qodo answers: a push would change the head under the review.
+3. **Wait for Qodo's answer to it,** checking the PR as now (10 minutes, then 30), and read Qodo's whole review comment. Then:
+   - **A skip or a notice:** don't ask again. Tell the user, with the comment, and wait for their answer: a PR that changes code with no Qodo review is the user's call (Q6).
+   - **No answer** after the 30-minute check (no review naming the head, no skip, no notice): tell the user, as for a notice. Don't ask again.
+   - **A review naming another commit than the noted head** (someone pushed anyway): it counts as the request's answer. Handle its findings; the commits after it are covered only by "Ask once more".
+   - **Findings:** fix or answer each, as now, in new commits.
+   - **No findings:** go on to the Delivery and review section, as now.
+4. **Ask once more, only if the fixes changed code,** and only after the first request: if the branch's own commits since the reviewed commit change any file outside `docs/`, ask again as in 2, when the PR is ready for Qodo again, and handle the answer as in 3. That's the last: never a third request. The second review's findings are fixed or answered, and their fixes aren't reviewed by Qodo again. "The branch's own commits" leaves out a merge of `main` and the commits it brings, which were reviewed in their own PRs:
 
-"The reviewed head" is the PR's head when the `/agentic_review` comment was posted; the skill notes it (`gh pr view <n> --json headRefOid`) when it posts.
+   ```sh
+   git log --first-parent --no-merges --format= --name-only <reviewed sha>..HEAD -- . ':!docs/' | grep -q .
+   ```
 
-The rest of step 4 stays: keeping the branch up to date, the Delivery and review section, and the user merging.
+   It succeeds (exit 0) when there's a change to ask about. Probed 2026-11-29 in a scratch repo: after the reviewed commit, a merge of a `main` that added a script, then a fix commit to `docs/x.md`: exit 1 (don't ask; a plain `git diff <reviewed> HEAD -- . ':!docs/'` would have said ask); then a fix commit to `a.txt`: exit 0 (ask).
+
+"The reviewed commit" is the one Qodo's answer names in its marker. The rest of step 4 stays: keeping the branch up to date, the Delivery and review section (which says how many requests were made, and what each answer was), and the user merging.
 
 ### Other PRs
 
-- **The user's own PRs, and PRs not built with `next-ticket`:** whoever opens the PR posts `/agentic_review` once it's ready for Qodo (Q7), with the same second-and-last rule. `AGENTS.md`'s "Working in this repo" says so.
-- **`refine-ticket`'s ready PRs** (docs only): nobody asks Qodo (Q5). Two independent agents reviewed the doc in the refinement, and Qodo skipped every one so far as "judged trivial" (#24, #26, #27). `refine-ticket` step 9.8 says so; the user can still ask by hand.
-- **The runner's PRs:** the user posts `/agentic_review` when looking at one, until ticket 0009 has the runner ask (Q4). `docs/devops.md`'s "The runner" says so.
-- **release-please's PRs:** unchanged: Qodo doesn't review bots' PRs, and nobody asks.
+- **The user's own PRs, and PRs not built with `next-ticket`:** whoever opens the PR asks once it's ready for Qodo (Q7): CI green on its head and the branch up to date with `main`. Running our agents' review first (`docs/devops.md`, "Agent reviews before a PR") is recommended, not required. The same second-and-last rule holds. `AGENTS.md`'s "Working in this repo" says so.
+- **`refine-ticket`'s ready PRs** (docs only): nobody asks Qodo (Q5). Two independent agents reviewed the doc in the refinement, and Qodo skipped every one so far as "judged trivial" (#24, #26, #27). `refine-ticket`'s step 9, its last sub-step ("Take it through review"), says so; the user can still ask by hand.
+- **The runner's PRs:** the user asks, when looking at one, once its CI is green (Q4), until ticket 0009 has the runner ask. `docs/devops.md`'s "The runner" and the runner's spec, `docs/features/0007-agent-runner.md` ("User-facing behavior", step 3), say so.
+- **release-please's PRs:** unchanged: Qodo is set to skip that App's PRs, and nobody asks.
 
 ## Security and configuration
 
 - **Who can trigger a review:** anyone who can comment on the PR. Qodo's docs don't say whether it limits who may trigger it by comment (the repo is public). A stranger's `/agentic_review` would cost a review, not change anything. Known gap.
-- **The setting is in the repo:** a branch can change `.pr_agent.toml`, for example to turn automatic reviews back on. That costs reviews, not safety, and shows in the PR's diff. Which branch's copy Qodo reads is check 5.
-- **Failure modes:** Qodo down or out of credits: a skip or a notice, and the user decides (as today). A forgotten `/agentic_review`: the PR has no review; the skill's step and the Delivery section (which names Qodo's review) make it visible. Qodo not answering a `/agentic_review` at all (no review, no skip, no notice) after the two checks (10 and 30 minutes): tell the user, as for a notice.
-- **Rules:** rule 3, the docs (`docs/devops.md` and the `next-ticket` skill); `AGENTS.md`'s "PRs get a Qodo review" changes to say how. Rules 1, 2, 4, and 5 don't apply (no limits, no server, no versions, no workflow).
+- **The setting is in the repo:** a branch can change `.pr_agent.toml`, for example to turn automatic reviews back on. That costs reviews, not safety, and shows in the PR's diff. Which branch's copy Qodo reads is check 6.
+- **Failure modes:** Qodo down or out of credits: a skip or a notice, and the user decides (as today). A forgotten request: the PR has no review; the Delivery section, which says how many requests were made, makes it visible. No answer after the 30-minute check: the user is told, and nobody asks again. A post whose result was lost: the count of requests, read from the PR, keeps it from being posted twice.
+- **Rules:** rule 3, the spec docs in the implementation map, each with a Changes line; `AGENTS.md`'s "PRs get a Qodo review" changes to say how. Rules 1, 2, 4, and 5 don't apply (no limits, no server, no versions, no workflow).
 
 ## Tasks for the user
 
-None before the merge: the trigger is in the repo (Q1). Only if check 5 shows that Qodo still reviews on its own after the merge: in the Qodo portal, Workflow tab → "Code review trigger" → "Manual only", and "Review every push" off. The builder checks it on the PR after that.
+None before the merge: the trigger is in the repo (Q1). After it, only if check 7 shows that Qodo still reviews a PR on its own (on open or on a push): in the Qodo portal, Workflow tab → "Code review trigger" → "Manual only", and "Review every push" off. The builder of the next PR checks it there, as check 7 says, and writes the result in `STATUS.md`.
 
 ## Implementation map
 
 - `.pr_agent.toml` (new): the trigger.
-- `.agents/skills/next-ticket/SKILL.md`: step 4's new first part.
+- `.agents/skills/next-ticket/SKILL.md`: step 4's new first part, "Ask Qodo once".
 - `AGENTS.md`: "Working in this repo", how a PR gets its Qodo review.
-- `.agents/skills/refine-ticket/SKILL.md`: step 9.8, a ready PR doesn't ask Qodo. Its spec, `docs/features/0003-refine-ticket-skill.md`, says the same, with a Changes line.
-- `docs/devops.md`: a "Code review" section: our agents' review before the PR, then Qodo once, by comment, and a second, last time only after code fixes; what a skip or a notice means; and "The runner"'s "After the PR" bullet: post `/agentic_review`. With a Changes line.
-- `docs/features/0010-agent-pr-reviews.md`: its "What it doesn't do" line, "Qodo still reviews every PR", says Qodo is asked once, at the end. With a Changes line.
+- `.agents/skills/refine-ticket/SKILL.md`: step 9's last sub-step, a ready PR doesn't ask Qodo. Its spec, `docs/features/0003-refine-ticket-skill.md`, says the same, with a Changes line.
+- `docs/devops.md`: a "Code review" section (our agents' review before the PR, then Qodo once, by comment, and a second, last time only after code fixes; what a skip, a notice, or no answer means), and "The runner"'s "After the PR" bullet (the user asks). With a Changes line.
+- `docs/features/0007-agent-runner.md`: "User-facing behavior", step 3 ("Take it through Qodo's review as for any PR") says the user asks, once its CI is green, until 0009. With a Changes line.
+- `docs/features/0010-agent-pr-reviews.md`: its "What it doesn't do" line, "Qodo still reviews every PR", says Qodo is asked once, after this review. With a Changes line.
 
 ## Acceptance checks
 
-1. **The file:** `.pr_agent.toml` at the repo root is valid TOML (`python3 -c 'import tomllib; tomllib.load(open(".pr_agent.toml","rb"))'` exits 0) and holds the two keys above.
-2. **The skill:** `next-ticket`'s step 4 starts with "Ask Qodo once", with the conditions for "ready for Qodo", the exact comment, what to do on a skip, a notice, no answer, findings, and none, and the second-and-last rule with its exact `git diff` test. `refine-ticket` step 9.8 says a ready PR doesn't ask Qodo. By reading.
-3. **The docs:** `AGENTS.md`, `docs/devops.md`, and the 0003 and 0010 specs say the same thing: one `/agentic_review` per PR when it's ready, a second, last one only after code fixes, none on ready PRs. By reading.
-4. **The second-and-last test:** in a scratch clone, with a commit touching only `docs/x.md` after a "reviewed head", `git diff --quiet <head> HEAD -- . ':!docs/'` exits 0; with one touching `scripts/x.sh`, it exits 1. The command and both exits go in the PR's body.
-5. **A real PR, after this one merges** (the next PR the user or an agent opens, recorded in that PR's ticket doc or in `STATUS.md`): opening it brings Qodo's summary but no review; a push brings no review; one `/agentic_review` comment brings one review of the whole PR. If it doesn't (Qodo reads the PR's branch, or "Review every push" still fires), the user sets the portal's trigger as in the tasks, and the finding goes to `STATUS.md`.
-6. **This PR:** `npm run check` passes and CI is green. Qodo reviews it as it does today (the new file isn't on `main` yet).
+1. **The file:** `.pr_agent.toml` at the repo root is valid TOML with the two keys: `python3 -c 'import tomllib; c = tomllib.load(open(".pr_agent.toml", "rb"))["github_app"]; assert c == {"pr_commands": ["/agentic_describe"], "handle_push_trigger": False}, c'` exits 0, in the PR's body.
+2. **The skill and the docs say it:** `grep -c` in the PR's body shows each of these: `next-ticket`'s step 4 has "Ask Qodo once", the request-count command, `gh pr comment <n> --body /agentic_review`, the marker `<!-- https://github.com/JD-cookie/Test01/commit/`, and the `git log --first-parent --no-merges` test; `refine-ticket`'s step 9 says a ready PR doesn't ask Qodo; `AGENTS.md`, `docs/devops.md`, and the 0003, 0007, and 0010 specs each mention `/agentic_review`. (Skill text can't run on its own; checks 6 and 7 are its runs on real PRs.)
+3. **The second-and-last test:** in a scratch repo, the `git log --first-parent --no-merges … -- . ':!docs/' | grep -q .` test of "Ask once more" exits 1 after a merge of a `main` that adds a script plus a fix to `docs/x.md`, and 0 after a further fix to a file outside `docs/`. The commands and both exits go in the PR's body.
+4. **The request count and the marker:** the count command prints nothing on PR #29 (no `/agentic_review` comment) and one line on PR #24 (the user's one request; probed 2026-11-29). PR #29's "Code Review by Qodo" comment holds the marker `<!-- https://github.com/JD-cookie/Test01/commit/7db2c6c… -->` for its last head (probed). Read-only `gh api` calls, in the PR's body.
+5. **This PR, CI:** `npm run check` passes and every CI job is green.
+6. **This PR, Qodo:** the file is on its branch only. Before anyone asks, after the two checks (10 and 30 minutes), its Qodo comments show which copy Qodo reads: a "Code Review by Qodo" comment (or a skip) on open means `main`'s; only a "PR Summary by Qodo" means the branch's. In the second case, the builder follows the new step 4: one request, and its answer. Either way, the result and the comment ids go in the ticket doc's Delivery and review section.
+7. **The next PR, after this one merges** (built with `next-ticket`, or the user's), recorded in its own ticket doc or in `STATUS.md`: opening it brings Qodo's summary and no review; a push before the request brings no review; one request brings one answer naming the head it was made on. Each result that differs gets a line in `STATUS.md` and goes to the user: a review on open or on a push is fixed by the portal task above, then checked again on the PR after; no answer to the request, or no summary, is a finding for the user, with the comments, and no portal change.
+
+## Readiness review
+
+Refined 2026-11-29 by Claude Code (claude-opus-5-5).
+
+- **Goal, restated:** Qodo reviews every push today, so the PRs with the most fix rounds cost the most. Turn its automatic review off in the repo, and have whoever opens a PR ask for one review with a `/agentic_review` comment once it's ready (our agents' review done, CI green), with one more, last request only after code fixes.
+- **Is it needed:** not built: no `.pr_agent.toml` and no `/agentic_review` anywhere in the repo, the skills, or the scripts (`grep -rn`). Overlaps: ticket 0009's redesign (PR #24, held open) builds on it; it doesn't repeat it. Not dropped before (the backlog's history). Its blocker, 0010, is built.
+- **Definition of Ready:** 1 pass (today's and the wanted behavior, and what doesn't change). 2 pass. 3 pass (out-of-scope list; the runner's part is 0009's). 4 pass (one config file, two skill steps, docs). 5 pass after round 1 (the exact file, comment, count command, marker, and test). 6 pass (no task before the merge; the portal fallback, with when and how it's checked). 7 pass after round 1 (checks 1 to 7, the last two on real PRs). 8 pass (rule 3). 9 pass (who can ask, failures, known gaps). 10 pass: Q1 to Q7 answered on 2026-11-29.
+- **Questions and answers** (2026-11-29, the user's "Yes" to each recommendation): Q1 the trigger in `.pr_agent.toml` → yes. Q2 ask when ready for Qodo → yes. Q3 one more, last request only after code fixes → yes, (b). Q4 the runner's PRs asked for by the user, by hand, until 0009 → yes. Q5 ready PRs don't ask → yes. Q6 a skip or a notice goes to the user → yes. Q7 other PRs, whoever opens it asks → yes.
+- **Review round 1:** Codex (gpt-6.2-sol) and opencode (ollama-cloud/deepseek-v4-pro).
+  - Restatements: both match.
+  - Codex 1 (blocking): "ready for Qodo" required our agents' review, which `next-ticket` lets fail twice and the runner skips. Done: fixed, the readiness rule per kind of PR (Concepts, "Other PRs").
+  - Codex 2 (blocking): "the reviewed head" was the head when asked, and a stale review or skip could pass for an answer. Evidence: `docs/backlog/agent-review-rounds.md` ("Wait for the review"). Done: fixed, Qodo's answer is its review comment with the commit marker, updated after the request; no push while waiting; a review of another commit counts as the answer.
+  - Codex 3 (blocking): a resumed session could ask twice. Done: fixed, the requests are counted from the PR (probed on #24 and #29), before posting and after a failed post.
+  - Codex 4 and opencode 1 (blocking): the `git diff` test counted a merge of `main` as a fix. Done: fixed, `git log --first-parent --no-merges` over the branch's own commits (probed: the old test said ask, the new one doesn't).
+  - Codex 5 (blocking, needs a run) and opencode 3 (minor): check 6 assumed Qodo reads `main`'s file. Done: fixed, this ticket's own PR shows which copy Qodo reads, with what to do in each case (check 6). The run is the build's.
+  - Codex 6 (blocking): the post-merge check couldn't answer its own questions. Done: fixed, check 7 checks what's observable (summary, no review on open or push, one answer naming the head), and the question of which copy is read moved to check 6.
+  - Codex 7 (blocking): only one failed observation had a disposition. Done: fixed, each one has (check 7 and "Tasks for the user").
+  - Codex 8 (blocking): the runner's spec was missing from the map, and release-please's exemption was described as a skip of every bot. Evidence: `docs/features/0007-agent-runner.md:45`, `:192`. Done: fixed, both.
+  - Codex 9 (blocking): the skill's check was by reading, with no scenarios. Done: answered in part: skill text can't run on its own, and the highest entry point is a real PR (checks 6 and 7, as `refine-ticket`'s own checks use the PR as evidence); check 2 is now `grep -c` of the exact strings, in the PR's body.
+  - opencode 2 (blocking): the core mechanism was checked only after the merge. Done: fixed, by check 6 on this PR.
+  - opencode 4 (minor): "every PR still gets a review" contradicted the skip path. Done: fixed, "is asked for".
+  - opencode 5 (minor): "by reading". Done: fixed, as Codex 9.
+  - opencode 6 (minor): "step 9.8" isn't a step name. Done: fixed, "step 9's last sub-step".
+  - Dropped: 0.
 
 ## Decisions made for this ticket
 
