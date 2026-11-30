@@ -248,7 +248,7 @@ Built 2026-11-29 on the branch `0010-agent-pr-reviews`, by Claude Code (claude-o
    - The second and third (the content check): exit 0, all five `finished`. In the second, Codex led with a different, right finding instead of line 7: since ShellCheck (ticket 0011) a buggy `scripts/sum.sh` fails the repo's lint. In the third, deepseek cited line 6 for the line-7 bug.
    - The fourth, on the final script (426d584's, with `--setting-sources user` and opencode's policy from outside the clone): exit 0, all five `finished` (Codex 47 s, Claude 44 s, glm 102 s, kimi 45 s, deepseek 15 s), nothing written, and each report names line 7: Codex `[P1] Use an integer comparison for the threshold — scripts/sum.sh:7-7`; Claude `"line": 7` ("In `[ $total > 100 ]`, the `>` is a shell redirection"); glm, kimi, and deepseek `**Where:** scripts/sum.sh:7`.
    So the check passed on the final script. The models don't name the same lines every time, which a check of "each names line 7" can't fully allow for.
-10. `npm run check` passes locally (ShellCheck, the server, the app, and the four script suites). CI: see the PR.
+10. `npm run check` passes locally (ShellCheck, the server, the app, and the four script suites). CI, on PR #29: all 4 checks (`server`, `app`, `scripts`, `pr-title`) passed on 6deb811, 29d924c, and fff1aaa, after the first run's `chmod` case (below).
 
 **Changed from the version marked ready,** small gaps decided in the build:
 - The script is bash, run as `bash scripts/agent-review.sh` (check 9 said `sh`). It uses arrays and process substitution, as the runner does.
@@ -297,6 +297,6 @@ The rows are in `.agents/skills/next-ticket/reviewers.md`.
 The new cases fail on the script before these fixes, except "no clone left" while cloning, which holds by luck there: the clone hasn't been made yet when that run dies.
 
 **Qodo's second review** (on 29d924c): the six fixes resolved, the ignored-files finding still open (answered above), and one new one:
-- **The first PR's review would run an empty script:** the skill's snippet wrote each `git show origin/main:<file>` to a temporary file without checking it, so with no script on `main` (this PR), `bash` ran an empty file and exited 0, with no reviewer. Fixed: the snippet runs the branch's own copy when `main` has none, and stops, running nothing, if any copy fails. Dry-run in the checkout for each case: no copy on `main` (the branch's script), a copy (the temporary one), and a file missing (nothing, with the message).
+- **The first PR's review would run an empty script:** the skill's snippet wrote each `git show origin/main:<file>` to a temporary file without checking it, so with no script on `main` (this PR), `bash` ran an empty file and exited 0, with no reviewer. Fixed: the snippet runs the branch's own copy when `main` has none, and stops, running nothing, if any copy fails. Dry-run in the checkout for each case: no copy on `main` (the branch's script), a copy (the temporary one), and a file missing (nothing, with the message). Qodo's review of fff1aaa marked it resolved, with no new findings.
 
 **Rules, skills, and reviewers' context:** nothing to change in `AGENTS.md`. The skill's step 3 changed, as above.
