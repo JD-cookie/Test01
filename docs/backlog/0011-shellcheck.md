@@ -234,7 +234,7 @@ Refined 2026-11-26 by Claude Code (claude-opus-5-5), while the user was away. Th
   - Codex 3 (blocking): check 8's `server/`-only case would pass with the old checks gone. Done: fixed, a failing server test and app lint must still fail the commit.
   - Dropped: 0.
 - **Approved by the user:** 2026-11-29
-- **Changed after approval, in the ready PR, at the user's request** (2026-11-29): the user asked what happens to shell scripts added outside `scripts/` and `.husky/` later. Now every shell script in the repo is checked, found by name or by its `#!` line, with `scripts/test/fixtures/` skipped ("The files checked"); `lint-shell.sh` is bash, for file names; the hook runs it on every commit; checks 2, 5, 6, and 8 gain the cases. Also corrected: actionlint's image does include ShellCheck (a known gap said it didn't). The user approves again before merging.
+- **Changed after approval, in the ready PR, at the user's request** (2026-11-29): the user asked what happens to shell scripts added outside `scripts/` and `.husky/` later. Now every shell script in the repo is checked, found by name or by its `#!` line, with `scripts/test/fixtures/` skipped ("The files checked"); `lint-shell.sh` is bash, for file names; the hook runs it on every commit; checks 2, 5, 6, and 8 gain the cases. Also corrected: actionlint's image does include ShellCheck (a known gap said it didn't). The user approved it again after round 8 (below).
 - **Review round 6:** Codex (gpt-6.2-sol) and opencode (ollama-cloud/glm-5.3), blocking findings only, on the change after approval.
   - Restatements: both match.
   - opencode: no findings, with a list of what it checked.
@@ -264,6 +264,7 @@ Refined 2026-11-26 by Claude Code (claude-opus-5-5), while the user was away. Th
   - opencode 1 (blocking): check 2's snapshot case said "the same findings as the repo itself" and also that `s.sh`, skipped in the repo, is reported in the export. Done: fixed, `s.sh` is its own case.
   - opencode 2 (blocking, needs a run): whether `--norc` ignores a `.shellcheckrc` beside the script, not only at the root and in the home folder. Probed: with `--norc`, rc files at the root and in `scripts/` are both ignored; without it, either hides the finding. Done: answered, the doc holds; check 4 now puts the rc in both places, so it fails if `--norc` is dropped.
   - Dropped: 0.
+- **Approved again by the user:** 2026-11-29, after round 8, with the change.
 
 ## Decisions made for this ticket
 
