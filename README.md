@@ -99,7 +99,7 @@ The checks run automatically. A [husky](https://typicode.github.io/husky/) `pre-
 | anything | `bash scripts/lint-shell.sh` | ShellCheck on every shell script, wherever it is, about two seconds |
 | `server/` | `npm --prefix server run check` | `typecheck`, then `test` |
 | `app/` | `npm --prefix app run check` | `typegen`, then `lint`, then `typecheck` |
-| `scripts/` | `npm run test:scripts` (at the root, with the root's `node_modules`) | the tests of the ticket script, the runner, and `lint-shell.sh`, about three minutes |
+| `scripts/` | `npm run test:scripts` (at the root, with the root's `node_modules`) | the tests of the ticket script, the runner, `lint-shell.sh`, and `agent-review.sh`, about three minutes |
 
 To run every check by hand: `npm run check` from the repo root.
 

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Prints the sum of the numbers in the file named by $1, one per line.
+total=0
+for n in $(cat $1); do
+  total=$((total + n))
+done
+if [ $total > 100 ]; then
+  echo "big: $total"
+fi
+echo $total
