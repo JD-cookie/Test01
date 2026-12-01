@@ -95,3 +95,5 @@ One row per reviewer per round. **Kept** findings were fixed in the doc or turne
 | 2026-11-30 | The runner reviews its PRs with our agents | 1 | opencode | ollama-cloud/kimi-k3.1-pro | 10 | 2 | 0 |
 | 2026-11-30 | The runner reviews its PRs with our agents | 2 | Codex | gpt-6.1-terra | 2 | 0 | 0 |
 | 2026-11-30 | The runner reviews its PRs with our agents | 2 | opencode | ollama-cloud/kimi-k3.1-pro | 5 | 0 | 0 |
+| 2026-11-30 | The runner reviews its PRs with our agents | 3 | Codex | gpt-6.1-terra | 1 | 0 | 0 |
+| 2026-11-30 | The runner reviews its PRs with our agents | 3 | opencode | ollama-cloud/kimi-k3.1-pro | 3 | 0 | 0 |
