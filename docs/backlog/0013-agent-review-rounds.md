@@ -328,6 +328,9 @@ Redesigned on 2026-11-30 by Claude Code (claude-opus-5-5), after tickets 0010 an
   - Q10, posting the reviewers' findings on the public PR → only each finding's checked outcome and a reviewer table without local paths; the raw reports stay on the machine, as 0010 keeps them (2026-11-30).
   - Q11, how to go on after round 5 still had blocking findings → fix them, and run round 6 with Codex and Claude Code (opencode had hit Ollama's session limit in round 5) (2026-11-30).
 - **Approved by the user:** 2026-11-30.
+- **Ticket 0012's check 7, on this ticket's ready PR (#32)** (Q6), the first PR opened with `.pr_agent.toml` on `main`:
+  - Window 1, on open (PR opened 2026-12-01 02:22:09Z; read at +10, +30, and +45 minutes): only Qodo's "PR Summary" (7298549513, posted 02:22:45Z, updated 02:23:08Z). No review, skip, notice, or "busy working", and no request. Qodo didn't review on open: the trigger works there.
+  - Window 2, after a push made before any request: this commit's push.
 - **Review round 1:** Codex (gpt-6.2-sol) and opencode (ollama-cloud/kimi-k3.1-pro).
   - Restatements: both match (the owner; the runner's open PRs reviewed by our agents and CI in recorded rounds, before the owner's time and Qodo's reviews; ready or `needs-help` after 5).
   - Finding (Codex 1, opencode 1; blocking, needs a run): the review script's `git clone --no-local .` is refused under the runner's `GIT_ALLOW_PROTOCOL=https`. Evidence: `scripts/agent-run.sh:30`, `scripts/agent-review.sh:112`; probed: `fatal: transport 'file' not allowed`, exit 128. Done: fixed, the review run gets `GIT_ALLOW_PROTOCOL=file` (check 2).
