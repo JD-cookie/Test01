@@ -1,0 +1,4 @@
+# The results tables are append-only, and every PR adds rows at their end: git's built-in union
+# merge driver keeps both sides' new rows when main is merged into a branch (the runner's review
+# rounds do that; see docs/devops.md, "The runner").
+.agents/skills/*/reviewers.md merge=union

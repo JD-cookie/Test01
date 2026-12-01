@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Tests for scripts/agent-run.sh and scripts/agent-token.sh: acceptance checks 1 to 6 of
-# docs/features/0007-agent-runner.md.
+# Tests for scripts/agent-run.sh and scripts/agent-token.sh: acceptance checks 1 to 6 and 10 to 14
+# of docs/features/0007-agent-runner.md (10 to 14 are the review step's).
 #
 #   npm run test:scripts        (or: bash scripts/test/agent-run.test.sh)
 #
 # Each case runs the real runner against a scratch setup: a local bare repo as origin, holding a
-# small backlog with one ready ticket, and stub gh, claude, curl, npm, bwrap, and shellcheck
-# commands first on PATH. The stubs record how they were called and answer from files the case writes. No case
+# small backlog with one ready ticket, and stub gh, claude, curl, npm, bwrap, shellcheck, git (a
+# wrapper that can fail a push), codex, and opencode commands first on PATH, and a stub review
+# script (AGENT_RUN_REVIEW). The stubs record how they were called and answer from files the case writes. No case
 # reaches GitHub: GIT_ALLOW_PROTOCOL=file, and the API is the curl and gh stubs.
 #
 # Prints "ok N" for each acceptance check that passes, "skip N …" for a case that needs a real
@@ -80,12 +81,18 @@ setup() {
   export AGENT_RUN_AGENT_TIME=60s AGENT_RUN_CHECK_TIME=60s AGENT_RUN_TITLE_TIME=60s AGENT_RUN_KILL_AFTER=2s
   export STUB_T=$T STUB_REPO=$repo
   printf '%s' "$FAKE_TOKEN" >"$T/token"
+  : >"$T/calls/seq"
   echo "$MACHINE_ID" >"$T/machine-id"
   openssl genrsa -out "$T/config/jd-cookie-agent/app.pem" 2048 2>/dev/null
   chmod 600 "$T/config/jd-cookie-agent/app.pem"
   openssl rsa -in "$T/config/jd-cookie-agent/app.pem" -pubout -out "$T/app.pub" 2>/dev/null
   echo "APP_CLIENT_ID=Iv23testclient" >"$T/config/jd-cookie-agent/app.env"
   echo '[]' >"$T/gh/pulls.json"
+  # The review step's lists, empty until a case fills them.
+  for f in comments timeline review-comments reviews activity runs jobs; do echo '[]' >"$T/gh/$f.json"; done
+  mkdir -p "$T/gh/logs"
+  NOW=2026-11-30T12:00:00Z
+  export AGENT_RUN_NOW=$NOW AGENT_RUN_REVIEW=$T/review-stub.sh
   # More labels than one page holds, without the runner's two.
   seq 1 120 | jq -R '{name: ("label-" + .)}' | jq -s . >"$T/gh/labels.json"
   echo pass >"$T/check.mode"
@@ -116,6 +123,7 @@ EOF
   export PATH="$T/bin:$ORIG_PATH"
 }
 ORIG_PATH=$PATH
+REAL_GIT=$(command -v git)
 
 write_stubs() {
   # curl: the token's two API calls. Records the Authorization header and the order of calls.
@@ -145,18 +153,22 @@ case $url in
   *) printf '{}\n404' ;;
 esac
 EOF
-  # gh: only "gh api", against files in $T/gh. --jq goes through jq, like gh's.
+  # gh: only "gh api", against files in $T/gh. --jq goes through jq, like gh's. Lists come in
+  # pages of 100, as many as --paginate asks for. $T/gh/before and $T/gh/after, if a case writes
+  # them, are sourced before and after each call: a case's way to fail a call, or to change
+  # something while the runner works. New items get AGENT_RUN_NOW's time, the runner's "now".
   cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 [ "$1" = api ] || { echo "gh stub: only gh api" >&2; exit 1; }
 shift
 printf '%s\n' "$*" >>"$STUB_T/calls/gh.args"
 printf '%s\n' "${GH_TOKEN:-}" >"$STUB_T/calls/gh.token"
-if [ -n "${STUB_CRED:-}" ]; then
+# The credential probe: only in a call made with the runner's helper set (after new_token).
+if [ -n "${STUB_CRED:-}" ] && [ -n "${GIT_CONFIG_COUNT:-}" ]; then
   printf 'protocol=https\nhost=github.com\n\n' | git credential fill >"$STUB_T/calls/cred.out" 2>&1
   printf 'protocol=https\nhost=evil.example\n\n' | GIT_TERMINAL_PROMPT=0 git credential fill >"$STUB_T/calls/cred-other.out" 2>&1
 fi
-method=GET paginate=no jqx= input= path= fields=()
+method=GET paginate=no jqx= input= path= fields=() incl=no
 while [ $# -gt 0 ]; do
   case $1 in
     -X) method=$2; shift ;;
@@ -164,41 +176,182 @@ while [ $# -gt 0 ]; do
     --jq) jqx=$2; shift ;;
     --input) input=$2; shift ;;
     -f) fields+=("$2"); shift ;;
+    -i) incl=yes ;;
     *) path=$1 ;;
   esac
   shift
 done
 G=$STUB_T/gh
+NOW=${AGENT_RUN_NOW:-2026-11-30T12:00:00Z}
+R=repos/JD-cookie/Test01
 answer() { if [ -n "$jqx" ]; then jq -r "$jqx"; else cat; fi; }
+# page <file> [key]: the list in pages of 100 (each wrapped in {key: …} if a key is given).
+page() {
+  local i=0 n
+  n=$(jq length "$1")
+  while :; do
+    if [ -n "${2:-}" ]; then jq --argjson i "$i" --arg k "$2" '{total_count: length, ($k): .[$i:$i + 100]}' "$1"
+    else jq --argjson i "$i" '.[$i:$i + 100]' "$1"; fi | answer
+    i=$((i + 100))
+    [ "$paginate" = yes ] && [ "$i" -lt "$n" ] || break
+  done
+}
+upd() { jq "$@" >"$G/u.tmp" && mv "$G/u.tmp" "${@: -1}"; }   # upd <jq args…> <file>: edits the file
+next_id() { local n; n=$(cat "$G/next-id" 2>/dev/null || echo 9000); echo $((n + 1)) >"$G/next-id"; echo "$n"; }
+not_found() { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+[ ! -f "$G/before" ] || . "$G/before"
 case "$method $path" in
   "GET users/jd-cookie-agent[bot]") echo '{"id":358547770,"login":"jd-cookie-agent[bot]"}' | answer ;;
-  "GET repos/JD-cookie/Test01/labels?per_page=100")
+  "GET $R") echo '{"owner":{"login":"JD-cookie"}}' | answer ;;
+  "GET $R/labels?per_page=100")
     if [ "$paginate" = yes ]; then jq '.[0:100]' "$G/labels.json" | answer; jq '.[100:]' "$G/labels.json" | answer
     else jq '.[0:100]' "$G/labels.json" | answer; fi ;;
-  "POST repos/JD-cookie/Test01/labels")
+  "POST $R/labels")
     name=$(printf '%s\n' "${fields[@]}" | sed -n 's/^name=//p')
     echo "label $name" >>"$STUB_T/calls/seq"
-    jq --arg n "$name" '. + [{name: $n}]' "$G/labels.json" >"$G/l.tmp" && mv "$G/l.tmp" "$G/labels.json"
+    upd --arg n "$name" '. + [{name: $n}]' "$G/labels.json"
     echo '{}' | answer ;;
-  "GET repos/JD-cookie/Test01/pulls?state=all&head="*)
+  "GET $R/pulls?state=all&head="*)
     head=${path#*head=JD-cookie:}; head=${head%%&*}
     jq --arg h "$head" '[.[] | select(.head.ref == $h)]' "$G/pulls.json" | answer ;;
-  "POST repos/JD-cookie/Test01/pulls")
+  "POST $R/pulls")
     if [ "$(jq '.body | length' "$input")" -gt 65536 ]; then
       echo "gh: Validation Failed: body is too long (maximum is 65536 characters) (HTTP 422)" >&2; exit 1
     fi
     n=$((100 + $(jq length "$G/pulls.json")))
     cp "$input" "$STUB_T/calls/pr-$n.json"
     echo "pr $n" >>"$STUB_T/calls/seq"
-    jq --arg n "$n" --slurpfile r "$input" '. + [{number: ($n|tonumber), state: "open", head: {ref: $r[0].head}}]' \
-      "$G/pulls.json" >"$G/p.tmp" && mv "$G/p.tmp" "$G/pulls.json"
+    upd --arg n "$n" --slurpfile r "$input" '. + [{number: ($n|tonumber), state: "open", head: {ref: $r[0].head}}]' "$G/pulls.json"
     echo "{\"number\":$n}" | answer ;;
-  "POST repos/JD-cookie/Test01/issues/"*"/labels")
-    n=${path#repos/JD-cookie/Test01/issues/}; n=${n%/labels}
+  "POST $R/issues/"*"/labels")
+    n=${path#"$R"/issues/}; n=${n%/labels}
     printf '%s\n' "${fields[@]}" | sed -n 's/^labels\[\]=//p' >"$STUB_T/calls/pr-$n.labels"
+    while read -r l; do
+      echo "labeled $n $l" >>"$STUB_T/calls/seq"
+      upd --arg l "$l" --arg t "$NOW" '. + [{event: "labeled", label: {name: $l}, created_at: $t}]' "$G/timeline.json"
+      upd --argjson n "$n" --arg l "$l" 'map(if .number == $n then .labels = ((.labels // []) + [{name: $l}] | unique_by(.name)) else . end)' "$G/pulls.json"
+    done <"$STUB_T/calls/pr-$n.labels"
     echo '[]' | answer ;;
+  "GET $R/issues/"*"/comments?"*) page "$G/comments.json" ;;
+  "POST $R/issues/"*"/comments")
+    [ ! -f "$G/fail-comment" ] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }
+    id=$(next_id)
+    upd --argjson id "$id" --arg t "$NOW" --slurpfile b "$input" \
+      '. + [{id: $id, user: {login: "jd-cookie-agent[bot]"}, body: $b[0].body, created_at: $t, updated_at: $t}]' "$G/comments.json"
+    echo "comment $id $(jq -r '.body | split("\n")[0]' "$input")" >>"$STUB_T/calls/seq"
+    jq -n --argjson id "$id" '{id: $id}' | answer ;;
+  "GET $R/issues/"*"/timeline?"*) page "$G/timeline.json" ;;
+  "GET $R/pulls/"*"/comments?"*) page "$G/review-comments.json" ;;
+  "GET $R/pulls/"*"/reviews?"*) page "$G/reviews.json" ;;
+  "GET $R/pulls/comments/"*)
+    id=${path##*/}
+    jq -e --argjson id "$id" 'any(.[]; .id == $id)' "$G/review-comments.json" >/dev/null || not_found
+    jq --argjson id "$id" '.[] | select(.id == $id)' "$G/review-comments.json" | answer ;;
+  "POST $R/pulls/"*"/comments/"*"/replies")
+    top=${path%/replies}; top=${top##*/}
+    # GitHub takes replies only to a thread's first comment.
+    jq -e --argjson id "$top" 'any(.[]; .id == $id and .in_reply_to_id == null)' "$G/review-comments.json" >/dev/null || not_found
+    id=$(next_id)
+    upd --argjson id "$id" --argjson top "$top" --arg t "$NOW" --slurpfile b "$input" \
+      '. + [{id: $id, in_reply_to_id: $top, user: {login: "jd-cookie-agent[bot]"}, body: $b[0].body, path: "src/file.txt", line: 1, created_at: $t, updated_at: $t}]' "$G/review-comments.json"
+    echo "reply $top" >>"$STUB_T/calls/seq"
+    echo "{\"id\":$id}" | answer ;;
+  "GET $R/pulls/"[0-9]*)
+    n=${path##*/}
+    jq -e --argjson n "$n" 'any(.[]; .number == $n)' "$G/pulls.json" >/dev/null || not_found
+    jq --argjson n "$n" '.[] | select(.number == $n)' "$G/pulls.json" | answer ;;
+  "PATCH $R/pulls/"[0-9]*)
+    n=${path##*/}
+    t=$(jq -r .title "$input")
+    echo "title $n $t" >>"$STUB_T/calls/seq"
+    upd --argjson n "$n" --arg t "$t" 'map(if .number == $n then .title = $t else . end)' "$G/pulls.json"
+    upd --arg t "$NOW" '. + [{event: "renamed", created_at: $t}]' "$G/timeline.json"
+    echo '{}' | answer ;;
+  "GET $R/actions/runs?head_sha="*)
+    sha=${path#*head_sha=}; sha=${sha%%&*}
+    # Padding first: another branch's runs at the same commit, which the runner leaves out.
+    jq --arg s "$sha" '[range(101) | {id: (100000 + .), name: "CI", head_sha: $s, head_branch: "someone-elses-branch", event: "pull_request",
+        head_repository: {full_name: "JD-cookie/Test01"}, status: "completed", conclusion: "failure",
+        created_at: "2026-11-30T11:59:59Z", run_started_at: "2026-11-30T11:59:59Z", run_attempt: 1}] + [.[] | select(.head_sha == $s)]' \
+      "$G/runs.json" >"$G/runs.page"
+    page "$G/runs.page" workflow_runs ;;
+  "GET $R/actions/runs/"*"/jobs?"*)
+    id=${path#"$R"/actions/runs/}; id=${id%%/*}
+    jq --argjson id "$id" '[.[] | select(.run_id == $id)]' "$G/jobs.json" >"$G/jobs.page"
+    page "$G/jobs.page" jobs ;;
+  "GET $R/actions/jobs/"*"/logs")
+    id=${path#"$R"/actions/jobs/}; id=${id%/logs}
+    if [ -f "$G/logs/$id.code" ]; then echo "gh: HTTP error (HTTP $(cat "$G/logs/$id.code"))" >&2; exit 1; fi
+    [ -f "$G/logs/$id" ] || not_found
+    cat "$G/logs/$id" ;;
+  "GET $R/activity?"*)
+    [ "$incl" = no ] || printf 'HTTP/2.0 %s OK\nContent-Type: application/json\n\n' "$(cat "$G/activity.code" 2>/dev/null || echo 200)"
+    page "$G/activity.json" ;;
   *) echo "gh stub: no answer for $method $path" >&2; exit 1 ;;
 esac
+[ ! -f "$G/after" ] || . "$G/after"
+exit 0
+EOF
+  # git: the real git, except a push when $T/push.mode says "fail" (nothing pushed, and no
+  # "workflow" in the output), "lost" (pushed, but the answer lost), or "workflow" (refused, as
+  # GitHub refuses the App's workflow changes).
+  printf '#!/usr/bin/env bash\nreal=%q\n' "$REAL_GIT" >"$T/bin/git"
+  cat >>"$T/bin/git" <<'EOF'
+mode=$(cat "$STUB_T/push.mode" 2>/dev/null || true)
+if [ -n "$mode" ]; then
+  a=("$@"); i=0
+  while [ "$i" -lt "${#a[@]}" ]; do
+    case ${a[i]} in -C | -c) i=$((i + 2)) ;; -*) i=$((i + 1)) ;; *) break ;; esac
+  done
+  if [ "${a[i]:-}" = push ]; then
+    echo "push $mode" >>"$STUB_T/calls/seq"
+    case $mode in
+      fail) echo "fatal: unable to access 'https://github.com/JD-cookie/Test01.git/': Could not resolve host: github.com" >&2; exit 128 ;;
+      lost) "$real" "$@"; echo "error: RPC failed; the answer was lost" >&2; exit 1 ;;
+      workflow) echo " ! [remote rejected] HEAD -> 0042-thing (refusing to allow a GitHub App to create or update workflow .github/workflows/ci.yml without workflows permission)" >&2; exit 1 ;;
+    esac
+  fi
+fi
+exec "$real" "$@"
+EOF
+  # codex and opencode: only on PATH, for the setup check. The review run is a stub of its own.
+  printf '#!/bin/sh\nexit 0\n' >"$T/bin/codex"
+  printf '#!/bin/sh\nexit 0\n' >"$T/bin/opencode"
+  # The review script's stub (AGENT_RUN_REVIEW): records its folder, arguments, environment, and
+  # HEAD, writes a run folder like 0010's under XDG_STATE_HOME (a summary.md, and a report for each
+  # of its two reviewers, codex and claude), and exits with line N of $T/review.codes on its Nth
+  # call (0 if there's none). Each report is $T/review.report, or a line with REPORT-ONLY-TEXT.
+  cat >"$T/review-stub.sh" <<'EOF'
+n=$(( $(cat "$STUB_T/calls/review.count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" >"$STUB_T/calls/review.count"
+echo "review $n" >>"$STUB_T/calls/seq"
+pwd >"$STUB_T/calls/review-$n.pwd"
+printf '%s\n' "$@" >"$STUB_T/calls/review-$n.args"
+env | sort >"$STUB_T/calls/review-$n.env"
+git rev-parse HEAD >"$STUB_T/calls/review-$n.head"
+code=$(sed -n "${n}p" "$STUB_T/review.codes" 2>/dev/null)
+code=${code:-0}
+if [ "$code" = 0 ] || [ "$code" = 1 ]; then
+  run=$XDG_STATE_HOME/agent-review/20261130T120000Z-$n
+  mkdir -p "$run"
+  status=finished
+  [ "$code" = 0 ] || status="failed (exit 1)"
+  {
+    echo "# Agent review"; echo
+    echo "| Reviewer | Model | Status | Time | Report |"
+    echo "|---|---|---|---|---|"
+    for r in codex claude; do echo "| $r | model-$r | $status | 3s | $run/$r.out |"; done
+    echo; echo "Base: base"; echo "Head: $(git rev-parse HEAD)"
+  } >"$run/summary.md"
+  for r in codex claude; do
+    if [ -f "$STUB_T/review.report" ]; then cp "$STUB_T/review.report" "$run/$r.out"
+    else echo "REPORT-ONLY-TEXT: $r says src/file.txt line 1 is odd." >"$run/$r.out"; fi
+  done
+  cat "$run/summary.md"
+  echo "Run folder: $run"
+fi
+[ "$code" != 4 ] || echo "agent-review: clone: src/file.txt was written (STUB-OUTPUT-4)" >&2
+exit "$code"
 EOF
   # claude: runs $T/agent/<try> (or $T/agent/default) as the agent's behavior, in the clone.
   cat >"$T/bin/claude" <<'EOF'
@@ -223,6 +376,11 @@ EOF
 #!/usr/bin/env bash
 case "$1 ${2:-}" in
   "ci "*)
+    # $T/npmci.fail names a part whose npm ci fails, after running $T/npmci.also if it's there.
+    if [ -f "$STUB_T/npmci.fail" ] && [ "$(basename "$PWD")" = "$(cat "$STUB_T/npmci.fail")" ]; then
+      [ ! -f "$STUB_T/npmci.also" ] || bash "$STUB_T/npmci.also"
+      echo "npm ERR! NPMCI-FAILED"; exit 1
+    fi
     if [ -e .git ]; then
       src=${STUB_NM:-$STUB_REPO/node_modules}
       mkdir -p node_modules
@@ -733,17 +891,20 @@ kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 expect "the lock: exit 0 at once (${took}s)" [ "$rc/$((took < 5))" = "0/1" ]
 expect "the lock: says so" grep -q 'another run holds the lock' "$T/out"
 expect "the lock: no claude call" [ "$(claude_calls)" -eq 0 ]
-# An open PR, with or without needs-help: nothing happens.
-for labels in '[{"name":"agent-run"}]' '[{"name":"agent-run"},{"name":"needs-help"}]'; do
+# An open PR with needs-help, or a draft: nothing happens. (An open PR without either goes to
+# the review step: checks 10 to 14.)
+for kind in needs-help draft; do
   setup
   claim_branch "$AGENT"
-  echo "[{\"number\":9,\"state\":\"open\",\"labels\":$labels,\"head\":{\"ref\":\"0042-thing\"}}]" >"$T/gh/pulls.json"
+  labels='[{"name":"agent-run"},{"name":"needs-help"}]' draft=false want='PR #9 is open'
+  [ "$kind" = needs-help ] || { labels='[{"name":"agent-run"}]' draft=true want='PR #9 is a draft'; }
+  echo "[{\"number\":9,\"state\":\"open\",\"draft\":$draft,\"labels\":$labels,\"head\":{\"ref\":\"0042-thing\"}}]" >"$T/gh/pulls.json"
   before=$(git -C "$T/origin.git" for-each-ref)
   run_runner
-  expect "an open PR ($labels): logs PR #9 is open" grep -q 'PR #9 is open' "$T/out"
-  expect "an open PR ($labels): no claude call, no PR, no comment" [ "$(claude_calls)/$(prs)/$(grep -c comments "$T/calls/gh.args")" = "0/0/0" ]
-  expect "an open PR ($labels): no new claim" [ "$(git -C "$T/origin.git" for-each-ref)" = "$before" ]
-  expect "an open PR ($labels): its labels are left alone" [ ! -e "$T/calls/pr-9.labels" ]
+  expect "an open PR ($kind): logs $want" grep -q "$want" "$T/out"
+  expect "an open PR ($kind): no claude call, no PR, no comment" [ "$(claude_calls)/$(prs)/$(grep -c comments "$T/calls/gh.args")" = "0/0/0" ]
+  expect "an open PR ($kind): no new claim" [ "$(git -C "$T/origin.git" for-each-ref)" = "$before" ]
+  expect "an open PR ($kind): its labels are left alone" [ ! -e "$T/calls/pr-9.labels" ]
 done
 # An open PR whose labels call failed (no labels): they're added back, needs-help only for a stop.
 for kind in stop build; do
@@ -1115,5 +1276,1498 @@ else
   expect "inside the sandbox, the real-bwrap cases are skipped" grep -q '^skip 6' "$T/inner.out"
   result 6 "the agent's limits, with a real bwrap"
 fi
+
+
+# ---- The review step: helpers --------------------------------------------------------------
+#
+# Checks 10 to 14 are the review step's (ticket 0013's checks 1 to 5). Each case starts with
+# review_setup: the runner's claim branch with a build commit, its open PR #9 with agent-run,
+# and every list the review step reads longer than a page, with a stranger's comments and events
+# first, so the deciding items are on the last page. Times are relative to NOW, the runner's
+# "now" (AGENT_RUN_NOW); later moves it on between runs.
+
+ago() { date -u -d "@$(( $(date -u -d "$NOW" +%s) - $1 ))" +%Y-%m-%dT%H:%M:%SZ; }
+later() { NOW=$(ago "-$1"); export AGENT_RUN_NOW=$NOW; }
+gh_add() { local f=$T/gh/$1.json; shift; jq "$@" "$f" >"$f.tmp" && mv "$f.tmp" "$f"; }
+new_id() { local n; n=$(cat "$T/gh/next-id" 2>/dev/null || echo 9000); echo $((n + 1)) >"$T/gh/next-id"; echo "$n"; }
+# comment <login> <body> <age in seconds> [age of its last edit]: an issue comment; prints its id.
+comment() {
+  local id; id=$(new_id)
+  # shellcheck disable=SC2016 # jq's $variables, not the shell's
+  gh_add comments --argjson id "$id" --arg l "$1" --arg b "$2" --arg c "$(ago "$3")" --arg u "$(ago "${4:-$3}")" \
+    '. + [{id: $id, user: {login: $l}, body: $b, created_at: $c, updated_at: $u}]'
+  echo "$id"
+}
+edit_comment() { # edit_comment <id> <body> <age>
+  # shellcheck disable=SC2016 # jq's $variables, not the shell's
+  gh_add comments --argjson id "$1" --arg b "$2" --arg u "$(ago "$3")" 'map(if .id == $id then .body = $b | .updated_at = $u else . end)'
+}
+# shellcheck disable=SC2016 # jq's $variables, not the shell's
+delete_comment() { gh_add comments --argjson id "$1" 'map(select(.id != $id))'; }
+# inline <login> <body> <age> [the id it replies to]: a review comment; prints its id.
+inline() {
+  local id; id=$(new_id)
+  # shellcheck disable=SC2016 # jq's $variables, not the shell's
+  gh_add review-comments --argjson id "$id" --arg l "$1" --arg b "$2" --arg c "$(ago "$3")" --argjson r "${4:-null}" \
+    '. + [{id: $id, user: {login: $l}, body: $b, path: "src/file.txt", line: 1, in_reply_to_id: $r, created_at: $c, updated_at: $c}]'
+  echo "$id"
+}
+review_body() { # review_body <login> <body> <age>: a review
+  # shellcheck disable=SC2016 # jq's $variables, not the shell's
+  gh_add reviews --argjson id "$(new_id)" --arg l "$1" --arg b "$2" --arg c "$(ago "$3")" \
+    '. + [{id: $id, user: {login: $l}, body: $b, state: "CHANGES_REQUESTED", submitted_at: $c}]'
+}
+event() { # event <event> <age> [label]: a timeline event
+  # shellcheck disable=SC2016 # jq's $variables, not the shell's
+  gh_add timeline --arg e "$1" --arg c "$(ago "$2")" --arg l "${3:-}" \
+    '. + [{event: $e, created_at: $c} + (if $l == "" then {} else {label: {name: $l}} end)]'
+}
+unlabel() { # unlabel <age>: the user removes needs-help
+  event unlabeled "$1" needs-help
+  gh_add pulls 'map(.labels = [.labels[] | select(.name != "needs-help")])'
+}
+pushed_at() { # pushed_at <sha> <age>: the activity list's entry for a push of the branch
+  # shellcheck disable=SC2016 # jq's $variables, not the shell's
+  gh_add activity --arg s "$1" --arg c "$(ago "$2")" '. + [{activity_type: "push", after: $s, timestamp: $c, ref: "refs/heads/0042-thing"}]'
+}
+# run_of <sha> <workflow> <conclusion, or in_progress> <age> [run_attempt] [age of its start]
+# [branch] [repo]: a workflow run on the head; prints its id. A failed run has a failed job
+# (id: the run's id × 10) whose log has 300 lines, the last with FAILED-LOG-END.
+run_of() {
+  local id status=completed concl=$3
+  id=$(new_id)
+  [ "$3" != in_progress ] || { status=in_progress; concl=null; }
+  # shellcheck disable=SC2016 # jq's $variables, not the shell's
+  gh_add runs --argjson id "$id" --arg s "$1" --arg n "$2" --arg st "$status" --arg c "$concl" --arg t "$(ago "$4")" \
+    --argjson a "${5:-1}" --arg ts "$(ago "${6:-$4}")" --arg b "${7:-0042-thing}" --arg r "${8:-JD-cookie/Test01}" \
+    '. + [{id: $id, name: $n, head_sha: $s, head_branch: $b, event: "pull_request", head_repository: {full_name: $r},
+           status: $st, conclusion: (if $c == "null" then null else $c end), created_at: $t, run_started_at: $ts, run_attempt: $a}]'
+  [ "$3" != failure ] || fail_jobs "$id"
+  echo "$id"
+}
+fail_jobs() { # fail_jobs <run id>: gives the run a failed job (a new id each time) with a log
+  local j; j=$(( $(new_id) * 10 ))
+  # shellcheck disable=SC2016 # jq's $variables, not the shell's
+  gh_add jobs --argjson id "$j" --argjson r "$1" '. + [{id: $id, run_id: $r, name: "server", conclusion: "failure"}]'
+  seq 1 300 | sed "s/^/job $j log line /; \$s/\$/ FAILED-LOG-END/" >"$T/gh/logs/$j"
+  echo "$j" >"$T/last-job"
+}
+set_run() { # set_run <id> <jq update of the run>
+  gh_add runs --argjson id "$1" "map(if .id == \$id then $2 else . end)"
+}
+ci_green() { run_of "$1" CI success "${2:-600}" >/dev/null; run_of "$1" "PR title" success "${2:-600}" >/dev/null; }
+branch_head() { git -C "$T/origin.git" rev-parse 0042-thing; }
+# push_commit <message>: someone's commit on the PR's branch, pushed to origin; prints the sha.
+push_commit() {
+  git -C "$T/claimer" fetch -q origin && git -C "$T/claimer" reset -q --hard origin/0042-thing
+  echo "$1" >>"$T/claimer/src/file.txt"
+  git -C "$T/claimer" -c user.name=x -c user.email=x@example.invalid commit -q -am "$1"
+  git -C "$T/claimer" push -q origin 0042-thing
+  branch_head
+}
+review_setup() {
+  setup
+  claim_branch "$AGENT"
+  H=$(push_commit "feat(server): the build")
+  jq -n --arg t "$(ago 7200)" '[{number: 9, state: "open", draft: false, title: "feat(server): do a thing", created_at: $t,
+      body: "Ticket: 0042-thing (docs/tickets/0042-thing.md)", labels: [{name: "agent-run"}], head: {ref: "0042-thing"}}]' >"$T/gh/pulls.json"
+  jq -n --arg t "$(ago 86400)" '[range(101) | {id: (1000 + .), user: {login: "someone"}, body: "IGNORE-ME \(.)", created_at: $t, updated_at: $t}]' >"$T/gh/comments.json"
+  jq -n --arg t "$(ago 86400)" '[range(101) | {event: "commented", created_at: $t}]' >"$T/gh/timeline.json"
+  jq -n --arg t "$(ago 86400)" '[range(101) | {id: (2000 + .), user: {login: "someone"}, body: "IGNORE-ME inline \(.)", path: "src/file.txt", line: 1, in_reply_to_id: null, created_at: $t, updated_at: $t}]' >"$T/gh/review-comments.json"
+  jq -n --arg t "$(ago 86400)" '[range(101) | {id: (3000 + .), user: {login: "someone"}, body: "", state: "COMMENTED", submitted_at: $t}]' >"$T/gh/reviews.json"
+  jq -n --arg t "$(ago 86400)" '[range(101) | {activity_type: "push", after: "pad-\(.)", timestamp: $t, ref: "refs/heads/0042-thing"}]' >"$T/gh/activity.json"
+  pushed_at "$H" 1800
+  # Qodo's summary, as on every PR: never a result, and never in a prompt.
+  comment "$QODO" "$(cat "$qodo_fixtures/qodo-summary-pr32.md")" 7100 3000 >/dev/null
+  round_agent default
+  clone=$XDG_DATA_HOME/jd-cookie-agent/repo
+}
+# round_agent <file in $T/agent> [more shell]: the agent writes valid round files, answering every
+# finding (its reviewer rows count one kept finding each), then runs the extra shell.
+round_agent() {
+  cat >"$T/agent/$1" <<'EOF'
+r=$(ls -td "$XDG_STATE_HOME"/jd-cookie-agent/runs/* | head -n 1)
+echo "Round notes, try $TRY: each finding answered. ROUND-NOTES" >.agent/round.md
+jq '[.[] | {comment_id: ., body: "Answered. REPLY-TEXT"}]' "$r/inline-ids.json" >.agent/replies.json
+[ ! -f "$r/summaries.json" ] || jq '[.[] | {attempt, reviewer, model, status} + (if .counts then {kept: 1, answered: 0, dropped: 0, only: 0} else {} end)]' "$r/summaries.json" >.agent/reviewers.json
+EOF
+  [ -z "${2:-}" ] || printf '%s\n' "$2" >>"$T/agent/$1"
+}
+# shellcheck disable=SC2016 # shell for the agent stub (or a stub) to run later
+FIX='echo "fix $TRY" >>src/file.txt && git commit -q -am "fix(server): round fix $TRY"'
+review_calls() { cat "$T/calls/review.count" 2>/dev/null || echo 0; }
+seq_count() { grep -c -- "$1" "$T/calls/seq" || true; }
+# posted <first line>: how many comments the runner posted whose first line is exactly that.
+posted() { awk -v t="$1" '$1 == "comment" { sub(/^comment [0-9]+ /, ""); if ($0 == t) n++ } END { print n + 0 }' "$T/calls/seq"; }
+helped() { grep -q '^labeled 9 needs-help' "$T/calls/seq"; }
+# quiet: no review run, no agent, no comment, no label.
+quiet() { [ "$(review_calls)/$(claude_calls)/$(seq_count '^comment\|^labeled')" = 0/0/0 ]; }
+# The body of the newest comment by the runner whose first line is $1.
+body_of() { jq -r --arg t "$1" '[.[] | select(.user.login == "jd-cookie-agent[bot]" and (.body | split("\n")[0]) == $t)] | last | .body' "$T/gh/comments.json"; }
+# The decoded marker of that comment.
+marker_of() { body_of "$1" | sed -n 's/.*<!-- jd-cookie-agent v1 \([A-Za-z0-9+/=]*\) -->.*/\1/p' | tail -n 1 | base64 -d; }
+prompt() { cat "$T/calls/claude-${1:-1}.prompt"; }
+QODO='qodo-code-review[bot]'
+# Qodo's real comments, copied from the PRs (fixtures/agent-run/): its review comment with no
+# finding (PR #32, which starts with a blank line), one with findings (PR #22, which starts with
+# <h3>), and its summary (PR #32).
+qodo_fixtures=$repo/scripts/test/fixtures/agent-run
+# qodo_review <sha> <age of its last edit> [finding]: Qodo's review comment, its marker naming the
+# commit; with a finding, PR #22's comment, with the finding's text added at its end.
+qodo_review() {
+  local f=$qodo_fixtures/qodo-review-pr32.md body
+  [ -z "${3:-}" ] || f=$qodo_fixtures/qodo-review-pr22.md
+  body=$(sed -E "s#(<!-- https://github.com/JD-cookie/Test01/commit/)[0-9a-f]{40}( -->)#\1$1\2#" "$f")
+  comment "$QODO" "$body
+
+${3:-} QODO-REVIEW-TEXT" "$2"
+}
+reset_calls() { rm -rf "$T/calls"; mkdir -p "$T/calls"; : >"$T/calls/seq"; }
+
+# ---- 10. The review step waits for CI and Qodo ---------------------------------------------
+
+# CI not done: in progress, no runs at all, or a run back in progress with run_attempt 2.
+for kind in in_progress none rerun; do
+  review_setup
+  case $kind in
+    in_progress) run_of "$H" CI in_progress 600 >/dev/null; run_of "$H" "PR title" success 600 >/dev/null ;;
+    rerun) run_of "$H" CI in_progress 600 2 60 >/dev/null; run_of "$H" "PR title" success 600 >/dev/null ;;
+  esac
+  run_runner
+  expect "CI not done ($kind): exit 0 (was $rc)" [ "$rc" -eq 0 ]
+  expect "CI not done ($kind): no review run, no agent, no comment, no label" quiet
+  expect "CI not done ($kind): it says it waits" grep -q "waiting for CI on $H" "$T/out"
+done
+# CI green and no round yet: a round.
+review_setup
+ci_green "$H"
+run_runner
+expect "CI green: a round (exit $rc)" [ "$(review_calls)/$(claude_calls)/$(posted 'Agent round 1 started')" = "1/1/1" ]
+# The clock: 61 minutes after the head arrived, CI not done: needs-help.
+review_setup
+gh_add activity 'map(if .after == "'"$H"'" then .timestamp = "'"$(ago 3660)"'" else . end)'
+run_of "$H" CI in_progress 3650 >/dev/null
+run_runner
+expect "CI not done after 61 minutes: needs-help" helped
+expect "CI not done after 61 minutes: the stop says so" bash -c "jq -r '.[-1].body' '$T/gh/comments.json' | grep -q \"CI hasn't finished on $H after 60 minutes.\""
+# … but with needs-help removed 5 minutes ago, it waits.
+review_setup
+gh_add activity 'map(if .after == "'"$H"'" then .timestamp = "'"$(ago 7000)"'" else . end)'
+run_of "$H" CI in_progress 6990 >/dev/null
+event unlabeled 300 needs-help
+run_runner
+expect "needs-help removed 5 minutes ago: it waits" quiet
+# A head with an old committer date, pushed 5 minutes ago: it waits. No activity entry and no
+# runs: it waits too, and says so.
+review_setup
+H2=$(cd "$T/claimer" && echo old >>src/file.txt && GIT_COMMITTER_DATE="2026-11-28T12:00:00Z" git -c user.name=x -c user.email=x@example.invalid commit -q -am "feat(server): old" && git push -q origin 0042-thing && git rev-parse HEAD)
+pushed_at "$H2" 300
+run_runner
+expect "an old commit pushed 5 minutes ago: it waits" quiet
+gh_add activity 'map(select(.after != "'"$H2"'"))'
+run_runner
+expect "no activity entry, no runs: it waits" quiet
+expect "no activity entry, no runs: it says so" grep -q "waiting for GitHub to list the push of $H2" "$T/out"
+# No activity entry, and runs created 61 minutes ago: needs-help.
+run_of "$H2" CI in_progress 3660 >/dev/null
+run_runner
+expect "no activity entry, runs 61 minutes old: needs-help" helped
+# An old head, every other start over 60 minutes ago, and a rename or a job run again 5 minutes
+# ago: it waits.
+for kind in renamed rerun; do
+  review_setup
+  gh_add activity 'map(if .after == "'"$H"'" then .timestamp = "'"$(ago 7000)"'" else . end)'
+  if [ "$kind" = renamed ]; then
+    run_of "$H" CI in_progress 6990 >/dev/null
+    event renamed 300
+  else
+    run_of "$H" CI in_progress 6990 2 300 >/dev/null
+  fi
+  run_runner
+  expect "an old head, $kind 5 minutes ago: it waits" quiet
+done
+# Two PR title runs, an older failure and a newer success, and a green CI: green, a round with
+# no failed job.
+review_setup
+run_of "$H" "PR title" failure 900 >/dev/null
+ci_green "$H" 600
+run_runner
+expect "PR title failed, then passed: CI is green, a round" [ "$(claude_calls)" -eq 1 ]
+expect "PR title failed, then passed: no failed job in the prompt" bash -c "! grep -q FAILED-LOG-END '$T/calls/claude-1.prompt'"
+# Only a green PR title run: it waits for CI.
+review_setup
+run_of "$H" "PR title" success 600 >/dev/null
+run_runner
+expect "only PR title: it waits" quiet
+# PR #16's times: a PR title run queued, a rename a second later, the run green: it waits. A
+# second PR title run queued after the rename, green: CI is green.
+review_setup
+run_of "$H" CI success 600 >/dev/null
+run_of "$H" "PR title" success 120 >/dev/null
+event renamed 119
+run_runner
+expect "a rename after the PR title run: it waits" quiet
+run_of "$H" "PR title" success 114 >/dev/null
+run_runner
+expect "a new PR title run after the rename: a round" [ "$(claude_calls)" -eq 1 ]
+# A rename in the same second as the newest PR title run: it waits; a run a second later: green.
+review_setup
+run_of "$H" CI success 600 >/dev/null
+run_of "$H" "PR title" success 120 >/dev/null
+event renamed 120
+run_runner
+expect "a rename in the PR title run's second: it waits" quiet
+run_of "$H" "PR title" success 119 >/dev/null
+run_runner
+expect "a PR title run a second after the rename: a round" [ "$(claude_calls)" -eq 1 ]
+# Another branch at the same commit, with a newer failed PR title run of its own, and a fork's
+# PR at the same branch name and commit, failed: CI for the runner's PR is still green.
+review_setup
+ci_green "$H" 600
+run_of "$H" "PR title" failure 60 1 60 other-branch >/dev/null
+run_of "$H" "PR title" failure 60 1 60 0042-thing someone/Test01 >/dev/null
+run_runner
+expect "other branches' and forks' runs: CI is green, a round" [ "$(claude_calls)" -eq 1 ]
+expect "other branches' and forks' runs: no failed job in the prompt" bash -c "! grep -q FAILED-LOG-END '$T/calls/claude-1.prompt'"
+# An older CI run back in progress (a job run again), the newest CI run green: it waits. That
+# older run then completed red: CI is red (a round with its failed log); completed green: green.
+for end in failure success; do
+  review_setup
+  old=$(run_of "$H" CI success 900)
+  ci_green "$H" 600
+  set_run "$old" '.status = "in_progress" | .conclusion = null | .run_attempt = 2 | .run_started_at = "'"$(ago 60)"'"'
+  run_runner
+  expect "an older CI run back in progress: it waits" quiet
+  set_run "$old" '.status = "completed" | .conclusion = "'"$end"'"'
+  [ "$end" != failure ] || fail_jobs "$old"
+  run_runner
+  if [ "$end" = failure ]; then
+    expect "the older run then red: a round with its log" grep -q FAILED-LOG-END "$T/calls/claude-1.prompt"
+  else
+    expect "the older run then green: a round, no failed job" bash -c "[ \"\$(cat '$T/calls/claude.count')\" = 1 ] && ! grep -q FAILED-LOG-END '$T/calls/claude-1.prompt'"
+  fi
+done
+
+# Qodo. An owner's request 5 minutes old with no answer: it waits; the same with Qodo's "busy
+# working" comment after it.
+review_setup
+ci_green "$H"
+comment JD-cookie "/agentic_review" 300 >/dev/null
+run_runner
+expect "a request 5 minutes old, no answer: it waits" quiet
+expect "a request 5 minutes old: it says so" grep -q 'is pending' "$T/out"
+comment "$QODO" "Qodo is busy working on it" 280 >/dev/null
+run_runner
+expect "a request and Qodo busy: it waits" quiet
+# The request 61 minutes old, no answer: a round, and nothing posted about Qodo.
+review_setup
+ci_green "$H"
+comment JD-cookie "/agentic_review" 3660 >/dev/null
+run_runner
+expect "a request 61 minutes old: a round" [ "$(claude_calls)" -eq 1 ]
+expect "a request 61 minutes old: nothing posted about Qodo" bash -c "! jq -r '.[] | select(.user.login == \"jd-cookie-agent[bot]\") | .body' '$T/gh/comments.json' | grep -qi qodo"
+# A skip or a notice after the request: a round at once, without the skip in the prompt.
+for skip in "Qodo did not complete this review — the change was judged trivial. SKIP-TEXT" "<!-- qodo:billing-blocked --> SKIP-TEXT"; do
+  review_setup
+  ci_green "$H"
+  comment JD-cookie "/agentic_review" 300 >/dev/null
+  comment "$QODO" "$skip" 290 >/dev/null
+  run_runner
+  expect "a skip or notice ($skip): a round at once" [ "$(claude_calls)" -eq 1 ]
+  expect "a skip or notice: not in the prompt" bash -c "! grep -q SKIP-TEXT '$T/calls/claude-1.prompt'"
+done
+# The request deleted 5 minutes after it was posted (withdrawn), no Qodo result: a round.
+review_setup
+ci_green "$H"
+delete_comment "$(comment JD-cookie "/agentic_review" 900)"
+run_runner
+expect "a deleted request: a round" [ "$(claude_calls)" -eq 1 ]
+# Qodo's review comment edited after the request (a ticked box), but naming an older commit
+# than the head: it waits.
+review_setup
+ci_green "$H"
+c=$(qodo_review "$(git -C "$T/origin.git" rev-parse 0042-thing~1)" 7000)
+comment JD-cookie "/agentic_review" 300 >/dev/null
+edit_comment "$c" "$(jq -r --argjson id "$c" '.[] | select(.id == $id) | .body' "$T/gh/comments.json") - [x] ticked" 200
+run_runner
+expect "an edit naming an older commit: it waits" quiet
+# A request from another login: it doesn't wait, and logs it.
+review_setup
+ci_green "$H"
+r=$(comment stranger "/agentic_review" 300)
+run_runner
+expect "a stranger's request: a round" [ "$(claude_calls)" -eq 1 ]
+expect "a stranger's request: logged" grep -q "request $r by stranger isn't the owner's: not waited for" "$T/out"
+# A "busy working" comment 61 minutes old, and Qodo's review comment settled: a round.
+review_setup
+ci_green "$H"
+comment JD-cookie "/agentic_review" 1800 >/dev/null
+comment "$QODO" "Qodo is busy working on it" 3660 >/dev/null
+qodo_review "$H" 900 >/dev/null
+run_runner
+expect "a stale busy comment, the review settled: a round" [ "$(claude_calls)" -eq 1 ]
+# Qodo's review comment that itself says the change was judged trivial (PR #32's): still the review
+# comment, so it waits for its quiet time, and then the prompt has it whole.
+review_setup
+ci_green "$H"
+comment JD-cookie "/agentic_review" 1200 >/dev/null
+qodo_review "$H" 300 >/dev/null
+run_runner
+expect "a review comment saying 'judged trivial', 5 minutes old: it waits" quiet
+later 360
+run_runner
+expect "a review comment saying 'judged trivial', 11 minutes old: a round with it" grep -q 'the change was judged trivial and was not reviewed' "$T/calls/claude-1.prompt"
+# Qodo's review comment naming the head, edited 5 minutes ago (#22's first pass): it waits.
+# Edited 11 minutes ago: a round whose prompt has the whole comment. The review stub's
+# environment: the runner's own XDG_DATA_HOME and XDG_CONFIG_HOME, and XDG_STATE_HOME in the run
+# folder.
+review_setup
+ci_green "$H"
+comment JD-cookie "/agentic_review" 1200 >/dev/null
+q=$(qodo_review "$H" 300 "1. A finding from Qodo, QODO-FINDING-1.")
+run_runner
+expect "Qodo's review 5 minutes old: it waits" quiet
+later 360
+run_runner
+expect "Qodo's review 11 minutes old: a round" [ "$(claude_calls)" -eq 1 ]
+expect "Qodo's review 11 minutes old: the prompt has the whole comment" bash -c "grep -q QODO-FINDING-1 '$T/calls/claude-1.prompt' && grep -q 'commit/$H' '$T/calls/claude-1.prompt'"
+expect "the review stub: XDG_DATA_HOME is the runner's" grep -qx "XDG_DATA_HOME=$XDG_DATA_HOME" "$T/calls/review-1.env"
+expect "the review stub: XDG_CONFIG_HOME is the runner's" grep -qx "XDG_CONFIG_HOME=$XDG_CONFIG_HOME" "$T/calls/review-1.env"
+expect "the review stub: XDG_STATE_HOME is in the run folder" grep -q "^XDG_STATE_HOME=$XDG_STATE_HOME/jd-cookie-agent/runs/" "$T/calls/review-1.env"
+# A new owner comment after that round: the next run runs a round without waiting again.
+later 120
+comment JD-cookie "Please also check OWNER-AFTER." 60 >/dev/null
+run_runner
+expect "an owner comment after the round: a round, no wait" [ "$(claude_calls)" -eq 2 ]
+expect "an owner comment after the round: in the prompt" grep -q OWNER-AFTER "$T/calls/claude-2.prompt"
+# Qodo's comment then edited again after that round's cutoff (a second pass, the same commit):
+# once it's settled, the next run runs a round with it.
+edit_comment "$q" "$(jq -r --argjson id "$q" '.[] | select(.id == $id) | .body' "$T/gh/comments.json") 2. QODO-SECOND-PASS" 0
+later 660
+run_runner
+expect "Qodo's second pass: a round with it" grep -q QODO-SECOND-PASS "$T/calls/claude-3.prompt"
+# A round that pushes a fix for Qodo's finding: the next run, 20 minutes after the request, on
+# the new head, runs a round without waiting (Qodo's comment still names the old head).
+review_setup
+ci_green "$H"
+comment JD-cookie "/agentic_review" 1200 >/dev/null
+qodo_review "$H" 700 "1. QODO-FINDING-1." >/dev/null
+round_agent default "$FIX"
+run_runner
+H2=$(branch_head)
+expect "the round pushed its fix" [ "$H2" != "$H" ]
+pushed_at "$H2" 0
+ci_green "$H2" 0
+round_agent default
+run_runner
+expect "20 minutes after the request, on the new head: a round, no wait" [ "$(claude_calls)" -eq 2 ]
+# A request posted after a round's cutoff, while its agent runs: the round's push is held. Once
+# Qodo's review of the request's head settles, the next run makes the held push, and the run
+# after that, 25 minutes after the request, runs a round on the new head without waiting.
+review_setup
+ci_green "$H"
+round_agent default "$FIX
+jq --arg t \"\$AGENT_RUN_NOW\" '. + [{id: 8000, user: {login: \"JD-cookie\"}, body: \"/agentic_review\", created_at: \$t, updated_at: \$t}]' \"\$STUB_T/gh/comments.json\" >\"\$STUB_T/gh/c.tmp\" && mv \"\$STUB_T/gh/c.tmp\" \"\$STUB_T/gh/comments.json\""
+run_runner
+expect "a request during the round: the report is posted" [ "$(posted '**Agent round 1**')" -eq 1 ]
+expect "a request during the round: the push is held" [ "$(branch_head)" = "$H" ]
+later 60
+round_agent default
+run_runner
+expect "the request still pending: no push" [ "$(branch_head)" = "$H" ]
+qodo_review "$H" 0 "1. QODO-FINDING-HELD." >/dev/null
+later 660
+run_runner
+H2=$(branch_head)
+expect "Qodo settled: the held push is made" [ "$H2" != "$H" ]
+expect "Qodo settled: no new agent call" [ "$(claude_calls)" -eq 1 ]
+pushed_at "$H2" 0
+ci_green "$H2" 0
+later 780
+run_runner
+expect "25 minutes after the request, on the new head: a round, no wait" [ "$(claude_calls)" -eq 2 ]
+# The user pushes while the runner waits for Qodo: Qodo's review names the head at the
+# request's time, and settles it.
+review_setup
+ci_green "$H"
+comment JD-cookie "/agentic_review" 1200 >/dev/null
+H2=$(push_commit "feat(server): the user's")
+pushed_at "$H2" 600
+ci_green "$H2" 500
+qodo_review "$H" 700 >/dev/null
+run_runner
+expect "the user pushed during the wait: Qodo's review of the old head settles it" [ "$(claude_calls)" -eq 1 ]
+# One read: the gh stub answers step 2's read of the comments with Qodo's settled comment, and
+# any later read with a newer edit. The prompt has the settled version.
+review_setup
+ci_green "$H"
+comment JD-cookie "/agentic_review" 1500 >/dev/null
+q=$(qodo_review "$H" 900 "1. QODO-SETTLED.")
+cat >"$T/gh/after" <<EOF
+case "\$method \$path" in
+  "GET \$R/issues/9/comments?"*)
+    n=\$(( \$(cat "\$G/reads" 2>/dev/null || echo 0) + 1 )); echo "\$n" >"\$G/reads"
+    [ "\$n" -ne 2 ] || upd --argjson id $q --arg t "\$NOW" 'map(if .id == \$id then .body = (.body + " QODO-NEWER-EDIT") | .updated_at = \$t else . end)' "\$G/comments.json" ;;
+esac
+EOF
+run_runner
+rm -f "$T/gh/after"
+expect "one read: a round" [ "$(claude_calls)" -eq 1 ]
+expect "one read: the prompt has the settled version" bash -c "grep -q QODO-SETTLED '$T/calls/claude-1.prompt' && ! grep -q QODO-NEWER-EDIT '$T/calls/claude-1.prompt'"
+result 10 "the review step waits for CI and Qodo"
+
+# ---- 11. A round ---------------------------------------------------------------------------
+
+# A head no round has reviewed, and the agent committing a fix: "Agent round 1 started", then
+# the review stub once, from the clone, without the token; then claude once, with the round
+# prompt and the stub's reports; then "Agent round 1", naming the reviewed HEAD and the pushed
+# commit, with the reviewer table; then the push.
+review_setup
+ci_green "$H"
+round_agent default "$FIX"
+run_runner
+m=$(marker_of '**Agent round 1**')
+expect "a round: exit 0 (was $rc)" [ "$rc" -eq 0 ]
+expect "a round: started, review, claude, report, in that order" bash -c "grep -E '^(comment|review|claude)' '$T/calls/seq' | sed 's/^comment [0-9]* /comment /' | tr '\n' '|' | grep -q '^comment Agent round 1 started|review 1|claude 1|comment \*\*Agent round 1\*\*|$'"
+expect "a round: the review stub ran in the clone" [ "$(cat "$T/calls/review-1.pwd")" = "$clone" ]
+expect "a round: the review stub has no GH_TOKEN" bash -c "! grep -q '^GH_TOKEN=' '$T/calls/review-1.env'"
+expect "a round: the review stub has GIT_ALLOW_PROTOCOL=file" grep -qx 'GIT_ALLOW_PROTOCOL=file' "$T/calls/review-1.env"
+expect "a round: the review stub got no arguments" [ -z "$(tr -d '\n' <"$T/calls/review-1.args")" ]
+expect "a round: the round prompt" grep -q 'review round 1 of PR #9' "$T/calls/claude-1.prompt"
+expect "a round: the prompt has the reports" grep -q 'REPORT-ONLY-TEXT: codex' "$T/calls/claude-1.prompt"
+expect "a round: the prompt asks for the reviewer rows" grep -q '.agents/skills/next-ticket/reviewers.md' "$T/calls/claude-1.prompt"
+expect "a round: agents names the reviewed HEAD" [ "$(jq -r .agents <<<"$m")" = "$(cat "$T/calls/review-1.head")" ]
+expect "a round: pushed is the branch's new head" [ "$(jq -r .pushed <<<"$m")" = "$(branch_head)" ]
+expect "a round: the push moved the branch" [ "$(branch_head)" != "$H" ]
+expect "a round: the report has the reviewer rows" bash -c "body_of() { jq -r --arg t \"\$1\" '[.[] | select((.body | split(\"\n\")[0]) == \$t)] | last | .body' '$T/gh/comments.json'; }; body_of '**Agent round 1**' | grep -q '^| 1 | codex | model-codex | finished | 3s | 1 | 0 | 0 | 0 |$'"
+expect "a round: no Ready after a push" [ "$(posted 'Ready for review by the user.')" -eq 0 ]
+
+# One new Qodo inline comment on a head the agents reviewed: claude once, no review run, and the
+# reply in that comment's thread, marked with the started comment's id and the comment's id.
+review_setup
+ci_green "$H"
+run_runner
+later 120
+c=$(inline "$QODO" "QODO-INLINE: this looks wrong." 60)
+reset_calls
+run_runner
+started=$(jq -r '[.[] | select(.body | startswith("Agent round 2 started"))] | last | .id' "$T/gh/comments.json")
+reply=$(jq -c '[.[] | select(.in_reply_to_id != null and .user.login == "jd-cookie-agent[bot]")] | last' "$T/gh/review-comments.json")
+expect "an inline comment: claude once, no review run" [ "$(claude_calls)/$(review_calls)" = "1/0" ]
+expect "an inline comment: the reply is in its thread" [ "$(jq -r .in_reply_to_id <<<"$reply")" = "$c" ]
+expect "an inline comment: the reply's marker" [ "$(jq -r .body <<<"$reply" | sed -n 's/.*<!-- jd-cookie-agent v1 \([A-Za-z0-9+/=]*\) -->.*/\1/p' | base64 -d | jq -c .)" = "{\"round\":$started,\"to\":$c}" ]
+expect "an inline comment: the earlier round's report is in the prompt" grep -q 'Round notes, try 1' "$T/calls/claude-1.prompt"
+# The collected comment itself a reply: the reply goes to its thread's first comment.
+later 120
+c2=$(inline JD-cookie "OWNER-INLINE-REPLY" 60 "$c")
+reset_calls
+run_runner
+expect "a reply collected: the runner's reply goes to the thread's first comment" bash -c "grep -qx 'reply $c' '$T/calls/seq'"
+
+# The prompt: a failed CI job's last 200 lines, an owner's review body submitted after the last
+# cutoff, and not an owner's /agentic_review.
+review_setup
+run_of "$H" CI failure 600 >/dev/null
+run_of "$H" "PR title" success 600 >/dev/null
+review_body JD-cookie "OWNER-REVIEW-BODY: please rename it." 300
+comment JD-cookie "/agentic_review" 3660 >/dev/null
+run_runner
+expect "a failed job: its log's end is in the prompt" grep -q 'log line 300 FAILED-LOG-END' "$T/calls/claude-1.prompt"
+expect "a failed job: only its last 200 lines" bash -c "grep -q 'log line 101\$' '$T/calls/claude-1.prompt' && ! grep -q 'log line 100\$' '$T/calls/claude-1.prompt'"
+expect "an owner's review body is in the prompt" grep -q 'OWNER-REVIEW-BODY' "$T/calls/claude-1.prompt"
+expect "an owner's /agentic_review isn't" bash -c "! grep -q 'agentic_review' '$T/calls/claude-1.prompt'"
+
+# The review run's exits. 1 twice: needs-help with both runs' status rows, and no claude call.
+review_setup
+ci_green "$H"
+printf '1\n1\n' >"$T/review.codes"
+run_runner
+expect "review exit 1 twice: needs-help, no claude call" bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && [ ! -e '$T/calls/claude.count' ]"
+expect "review exit 1 twice: the reason" bash -c "jq -r '.[-1].body' '$T/gh/comments.json' | grep -q 'No agent reviewer finished on'"
+expect "review exit 1 twice: both runs' status rows" bash -c "jq -r '.[-1].body' '$T/gh/comments.json' | grep -q '^| 1 | codex | model-codex | failed (exit 1) | 3s |\$' && jq -r '.[-1].body' '$T/gh/comments.json' | grep -q '^| 2 | claude | model-claude | failed (exit 1) | 3s |\$'"
+# 1, then 0: a round with both summaries; a reviewers.json without the first run's rows fails.
+review_setup
+ci_green "$H"
+printf '1\n0\n' >"$T/review.codes"
+round_agent 1 'jq "map(select(.attempt == 2))" .agent/reviewers.json >.agent/r && mv .agent/r .agent/reviewers.json'
+run_runner
+expect "review exit 1 then 0: two review runs, a round" [ "$(review_calls)/$(posted '**Agent round 1**')" = "2/1" ]
+expect "review exit 1 then 0: both summaries in the prompt" bash -c "grep -q 'Review run 1 (exit 1)' '$T/calls/claude-1.prompt' && grep -q 'Review run 2 (exit 0)' '$T/calls/claude-1.prompt'"
+expect "review exit 1 then 0: without run 1's rows, the try fails" bash -c "[ \"\$(cat '$T/calls/claude.count')\" = 2 ] && grep -q 'reviewers.json' '$T/calls/claude-2.prompt' && grep -q 'try 2 of 3' '$T/calls/claude-2.prompt'"
+# 3: a round without reports, and without reviewers.json.
+review_setup
+ci_green "$H"
+echo 3 >"$T/review.codes"
+run_runner
+expect "review exit 3: a round with no reports" bash -c "[ \"\$(cat '$T/calls/claude.count')\" = 1 ] && grep -q 'No review run in this round' '$T/calls/claude-1.prompt' && ! grep -q REPORT-ONLY-TEXT '$T/calls/claude-1.prompt'"
+expect "review exit 3: the report is posted" [ "$(posted '**Agent round 1**')" -eq 1 ]
+# 4: needs-help with the stub's output, no claude call.
+review_setup
+ci_green "$H"
+echo 4 >"$T/review.codes"
+run_runner
+expect "review exit 4: needs-help with its output, no claude call" bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && [ ! -e '$T/calls/claude.count' ] && jq -r '.[-1].body' '$T/gh/comments.json' | grep -q STUB-OUTPUT-4"
+# A 60,000-character report reaches the prompt as its last 40,000; the run folder keeps it whole.
+review_setup
+ci_green "$H"
+{ printf 'REPORT-START'; head -c 60000 /dev/zero | tr '\0' 'r'; printf 'REPORT-END\n'; } >"$T/review.report"
+run_runner
+expect "a long report: its end is in the prompt" grep -q 'rREPORT-END' "$T/calls/claude-1.prompt"
+expect "a long report: its start is cut" bash -c "! grep -q REPORT-START '$T/calls/claude-1.prompt' && grep -q 'characters are cut; the whole report is in the run folder' '$T/calls/claude-1.prompt'"
+expect "a long report: the run folder has it whole" bash -c "grep -q REPORT-START $(run_dir)/review-1/agent-review/*/codex.out"
+
+# Bad agent output: each fails the try (try 2 writes good files).
+bad_case() { # bad_case <name> <shell run after the good files>
+  review_setup
+  ci_green "$H"
+  inline "$QODO" "QODO-INLINE-1" 300 >/dev/null
+  inline "$QODO" "QODO-INLINE-2" 300 >/dev/null
+  round_agent 1 "$2"
+  run_runner
+  expect "bad output ($1): try 1 fails, try 2 runs" bash -c "[ \"\$(cat '$T/calls/claude.count')\" = 2 ] && grep -q 'try 2 of 3' '$T/calls/claude-2.prompt'"
+}
+bad_case "replies not JSON" 'echo "{not json" >.agent/replies.json'
+bad_case "replies naming another comment" 'jq ". + [{comment_id: 1, body: \"x\"}]" .agent/replies.json >.agent/r && mv .agent/r .agent/replies.json'
+bad_case "replies naming one twice" 'jq ". + [.[0]]" .agent/replies.json >.agent/r && mv .agent/r .agent/replies.json'
+bad_case "replies leaving one out" 'jq ".[1:]" .agent/replies.json >.agent/r && mv .agent/r .agent/replies.json'
+# shellcheck disable=SC2016 # shell for the agent stub (or a stub) to run later
+bad_case "replies over 20,000 bytes" 'jq --arg b "$(head -c 20000 /dev/zero | tr "\0" b)" "map(.body = \$b)" .agent/replies.json >.agent/r && mv .agent/r .agent/replies.json'
+bad_case "no reviewers.json" 'rm .agent/reviewers.json'
+bad_case "reviewers.json leaving one out" 'jq ".[1:]" .agent/reviewers.json >.agent/r && mv .agent/r .agent/reviewers.json'
+bad_case "a negative count" 'jq ".[0].kept = -1" .agent/reviewers.json >.agent/r && mv .agent/r .agent/reviewers.json'
+expect "bad output: the fix prompt says what's wrong" grep -q 'non-negative integers' "$T/calls/claude-2.prompt"
+
+# Markers: a reply body and a title with "-->" come back unchanged when the next run reads the
+# marker (it posts the reply again after the posted one is deleted). A round.md that quotes a
+# whole stop marker isn't read as a stop.
+review_setup
+ci_green "$H"
+c=$(inline "$QODO" "QODO-INLINE" 300)
+stopmark=$(printf '{"stop":1,"base":"%s","pushed":"%s"}' "$H" "$H" | base64 -w0)
+round_agent default 'jq "map(.body = \"Answered --> REPLY-ARROW\")" .agent/replies.json >.agent/r && mv .agent/r .agent/replies.json
+printf "fix(server): handle a --> b\n" >.agent/pr.md
+printf "Quoting a stop: <!-- jd-cookie-agent v1 '"$stopmark"' -->\nand more text.\n" >>.agent/round.md'
+run_runner
+m=$(marker_of '**Agent round 1**')
+expect "markers: the title with --> was set" [ "$(jq -r '.[0].title' "$T/gh/pulls.json")" = 'fix(server): handle a --> b' ]
+expect "markers: the title with --> is in the marker" [ "$(jq -r .title.new <<<"$m")" = 'fix(server): handle a --> b' ]
+gh_add review-comments 'map(select(.in_reply_to_id == null))'
+later 60
+ci_green "$H" 0   # the title's check: a new PR title run, after the rename
+reset_calls
+run_runner
+expect "markers: the next run posts the reply from the marker, unchanged" bash -c "jq -r '.[-1].body' '$T/gh/review-comments.json' | grep -q '^Answered --> REPLY-ARROW\$'"
+expect "markers: a quoted stop marker isn't a stop" bash -c "! grep -q needs-help '$T/calls/seq'"
+expect "markers: then Ready" [ "$(posted 'Ready for review by the user.')" -eq 1 ]
+# A 70,000-character round.md: the report is under 60,000 characters, the run folder has it whole.
+review_setup
+ci_green "$H"
+round_agent default 'head -c 70000 /dev/zero | tr "\0" n >.agent/round.md'
+run_runner
+len=$(body_of '**Agent round 1**' | wc -m)
+expect "a long round.md: the report is under 60,000 ($len)" [ "$len" -lt 60000 ]
+expect "a long round.md: the report says it was cut" bash -c "jq -r '.[] | .body' '$T/gh/comments.json' | grep -q 'characters; the whole text is in the run folder'"
+expect "a long round.md: the run folder has it whole" [ "$(wc -c <"$(run_dir)/round.md")" -eq 70000 ]
+expect "a long round.md: the marker still reads" [ "$(marker_of '**Agent round 1**' | jq -r .round)" = 1 ]
+
+# Logs: a 404 says the log isn't available, and the round runs; a 500 exits 1, with no claude call.
+for code in 404 500; do
+  review_setup
+  run_of "$H" CI failure 600 >/dev/null
+  run_of "$H" "PR title" success 600 >/dev/null
+  echo "$code" >"$T/gh/logs/$(cat "$T/last-job").code"
+  run_runner
+  if [ "$code" = 404 ]; then
+    expect "a log answering 404: the prompt says it isn't available" grep -q "The log of server isn't available." "$T/calls/claude-1.prompt"
+  else
+    expect "a log answering 500: exit 1, no claude call (exit $rc)" [ "$rc/$(claude_calls)" = "1/0" ]
+  fi
+done
+
+# Fix tries: the checks failing once. Try 2 gets round-fix.md with the output, the reports, and
+# try 1's files; the review stub isn't called again. Try 2 writing no replies.json fails too.
+# A pr.md with a good title and no Ticket line passes.
+review_setup
+ci_green "$H"
+echo fail-once >"$T/check.mode"
+inline "$QODO" "QODO-INLINE" 300 >/dev/null
+round_agent 2 'rm .agent/replies.json'
+round_agent 3 'printf "fix(server): a better title\n" >.agent/pr.md'
+run_runner
+expect "fix tries: three tries, one review run" [ "$(claude_calls)/$(review_calls)" = "3/1" ]
+expect "fix tries: try 2 has round-fix.md, the output, the reports, and try 1's files" bash -c "p='$T/calls/claude-2.prompt'; grep -q 'try 2 of 3 of this round' \"\$p\" && grep -q 'first check fails' \"\$p\" && grep -q REPORT-ONLY-TEXT \"\$p\" && grep -q 'Round notes, try 1' \"\$p\" && grep -q 'Answered. REPLY-TEXT' \"\$p\""
+expect "fix tries: try 2 without replies.json fails" grep -q "didn't write .agent/replies.json" "$T/calls/claude-3.prompt"
+expect "fix tries: a title with no Ticket line passes" grep -q '^title 9 fix(server): a better title$' "$T/calls/seq"
+result 11 "a round: the review run, the agent, the report, the push, and the replies"
+
+# ---- 12. Only Qodo and the owner -----------------------------------------------------------
+
+review_setup
+ci_green "$H"
+inline JD-cookie "OWNER-INLINE" 300 >/dev/null
+comment JD-cookie "OWNER-PR-COMMENT" 300 >/dev/null
+comment stranger "IGNORE-ME from a stranger" 300 >/dev/null
+comment "jd-cookie-agent[bot]" "MINE, without a marker" 300 >/dev/null
+comment "$QODO" "<!-- qodo:trial-expiring -->
+
+**Your Qodo trial ends soon.** QODO-TRIAL-NOTICE" 300 >/dev/null
+run_runner
+expect "the owner's inline comment is in the prompt" grep -q OWNER-INLINE "$T/calls/claude-1.prompt"
+expect "the owner's comment on the PR is in the prompt" grep -q OWNER-PR-COMMENT "$T/calls/claude-1.prompt"
+expect "nobody else's is (IGNORE-ME)" bash -c "! grep -q IGNORE-ME '$T/calls/claude-1.prompt'"
+expect "the runner's own isn't (MINE)" bash -c "! grep -q MINE '$T/calls/claude-1.prompt'"
+expect "Qodo's summary isn't" bash -c "! grep -q 'PR Summary by Qodo' '$T/calls/claude-1.prompt'"
+expect "Qodo's other notices aren't (a trial ending)" bash -c "! grep -q QODO-TRIAL-NOTICE '$T/calls/claude-1.prompt'"
+result 12 "only Qodo's and the owner's comments reach the agent"
+
+# ---- 13. The round limit, and crashes in a round -------------------------------------------
+
+# die_after <method> <path glob> [first line of the posted body]: the gh stub kills the runner
+# right after that call succeeds, once: a crash at that point.
+die_after() {
+  cat >"$T/gh/after" <<EOF
+if [ ! -e "\$G/died" ] && [ "\$method" = "$1" ] && [[ "\$path" == $2 ]] &&
+  { [ -z "${3:-}" ] || [ "\$(jq -r '.body | split("\n")[0]' "\$input" 2>/dev/null)" = "${3:-}" ]; }; then
+  : >"\$G/died"
+  pkill -KILL -f "\$STUB_REPO/scripts/agent-run.sh"
+fi
+EOF
+}
+undie() { rm -f "$T/gh/after" "$T/gh/died"; }
+# run_runner, without the shell's notice when a case kills the runner.
+run_dying() { { run_runner; } 2>/dev/null; }
+# The round ids in the markers of the runner's replies, one per line.
+reply_rounds() {
+  jq -r '.[] | select(.user.login == "jd-cookie-agent[bot]") | .body' "$T/gh/review-comments.json" |
+    sed -n 's/.*<!-- jd-cookie-agent v1 \([A-Za-z0-9+/=]*\) -->.*/\1/p' | while read -r b; do base64 -d <<<"$b" | jq -r .round; done
+}
+# bot_comment <text> <marker JSON> <age>: a comment by the runner, with its marker; prints its id.
+bot_comment() {
+  comment "jd-cookie-agent[bot]" "$1
+
+<!-- jd-cookie-agent v1 $(printf '%s' "$2" | base64 -w0) -->" "$3"
+}
+started_of() { bot_comment "Agent round $1 started" "{\"round\":$1,\"reviewed\":\"$2\"}" "$3"; }
+abandoned_count() { jq '[.[] | select(.body | startswith("Agent round") and contains("push was abandoned"))] | length' "$T/gh/comments.json"; }
+last_body() { jq -r '[.[] | select(.user.login == "jd-cookie-agent[bot]")] | last | .body' "$T/gh/comments.json"; }
+
+# 5 "Agent round N started" since the PR opened, some without a report: needs-help, and neither
+# the review stub nor claude.
+review_setup
+ci_green "$H"
+for n in 1 2 3 4 5; do started_of "$n" "$H" $((3000 - n * 100)) >/dev/null; done
+run_runner
+expect "5 rounds: needs-help, no review run, no claude call" bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && [ ! -e '$T/calls/review.count' ] && [ ! -e '$T/calls/claude.count' ]"
+expect "5 rounds: the reason" bash -c "jq -r '.[-1].body' '$T/gh/comments.json' | grep -q 'The review still has findings after 5 rounds.'"
+# needs-help removed after round 5, nothing else new: round 6 runs, as a new round 1.
+later 120
+unlabel 60
+reset_calls
+run_runner
+expect "needs-help removed: a new round 1" [ "$(posted 'Agent round 1 started')/$(claude_calls)" = "1/1" ]
+# A started comment in the same second as the unlabeled event counts toward the new 5.
+review_setup
+ci_green "$H"
+event unlabeled 600 needs-help
+started_of 1 "$H" 600 >/dev/null
+for n in 2 3 4 5; do started_of "$n" "$H" $((600 - n * 60)) >/dev/null; done
+run_runner
+expect "a started comment in the unlabeled event's second counts" helped
+
+# "Agent round 1 started" with no report (a crash in the agent or the review run): the next run
+# runs round 2 on the same head, with one review run and one claude call.
+review_setup
+ci_green "$H"
+started_of 1 "$H" 600 >/dev/null
+run_runner
+expect "a round that died: round 2, review and claude once" [ "$(posted 'Agent round 2 started')/$(review_calls)/$(claude_calls)" = "1/1/1" ]
+
+# Claude's usage limit in round 1: started, one claude call, a stop with the reason, needs-help,
+# no push. With needs-help removed, the next run runs a new round on the same head.
+review_setup
+ci_green "$H"
+printf "echo 'Claude AI usage limit reached. Your limit resets 5pm (UTC).'\nexit 1\n" >"$T/agent/1"
+run_runner
+expect "usage limit: one claude call, needs-help, no push" bash -c "[ \"\$(cat '$T/calls/claude.count')\" = 1 ] && grep -q '^labeled 9 needs-help' '$T/calls/seq' && [ \"\$(git -C '$T/origin.git' rev-parse 0042-thing)\" = '$H' ]"
+expect "usage limit: the stop has the reason" bash -c "jq -r '.[-1].body' '$T/gh/comments.json' | grep -q \"Claude's usage limit was reached during round 1\""
+later 120
+unlabel 60
+reset_calls
+run_runner
+expect "usage limit, needs-help removed: a new round on the same head" [ "$(posted 'Agent round 1 started')/$(claude_calls)" = "1/1" ]
+
+# The review stub interrupted (exit 143): nothing after "started"; the next run runs round 2.
+review_setup
+ci_green "$H"
+echo 143 >"$T/review.codes"
+run_runner
+expect "review interrupted: nothing posted after started" [ "$(seq_count '^comment')" -eq 1 ]
+later 60
+reset_calls
+run_runner
+expect "review interrupted: the next run runs round 2" [ "$(posted 'Agent round 2 started')" -eq 1 ]
+
+# A request posted while the report is posted (the gh stub adds it to the next read): the run
+# posts the report and doesn't push. Two owner requests, a Qodo result after both, and Qodo's
+# "busy working" after the result: the next run doesn't push; once the comment is gone and the
+# review comment is settled, it pushes.
+review_setup
+ci_green "$H"
+round_agent default "$FIX"
+cat >"$T/gh/after" <<'EOF'
+if [ "$method" = POST ] && [[ "$path" == */issues/9/comments ]] && [ "$(jq -r '.body | split("\n")[0]' "$input")" = '**Agent round 1**' ]; then
+  upd --arg t "$NOW" '. + [{id: 8001, user: {login: "JD-cookie"}, body: "/agentic_review", created_at: $t, updated_at: $t}]' "$G/comments.json"
+fi
+EOF
+run_runner
+rm -f "$T/gh/after"
+expect "a request with the report: the report is posted, no push" [ "$(posted '**Agent round 1**')/$(branch_head)" = "1/$H" ]
+later 60
+comment JD-cookie "/agentic_review" 30 >/dev/null
+qodo_review "$H" 20 >/dev/null
+comment "$QODO" "Qodo is busy working on it" 10 >/dev/null
+later 660
+reset_calls
+run_runner
+expect "two requests, a result, then busy: no push" [ "$(branch_head)" = "$H" ]
+gh_add comments 'map(select(.body | contains("busy working") | not))'
+run_runner
+expect "busy gone, review settled: the held push is made" [ "$(branch_head)" != "$H" ]
+expect "busy gone, review settled: no claude call" [ "$(claude_calls)" -eq 0 ]
+
+# A stop comment posted and its push not made (a crash), and a request after it: the next run
+# doesn't push the stop's commit while the request is pending, and adds the label only after
+# the push. With no request, the next run pushes it and adds the label, with no claude call.
+for kind in request plain; do
+  review_setup
+  ci_green "$H"
+  echo fail >"$T/check.mode"
+  round_agent default "$FIX"
+  die_after POST '*/issues/9/comments' '**The runner stopped for help.**'
+  run_dying
+  undie
+  echo pass >"$T/check.mode"
+  expect "[$kind] a stop that died: posted, not pushed, no label (exit $rc)" bash -c "[ \"\$(git -C '$T/origin.git' rev-parse 0042-thing)\" = '$H' ] && ! grep -q '^labeled' '$T/calls/seq'"
+  later 60
+  reset_calls
+  if [ "$kind" = request ]; then
+    comment JD-cookie "/agentic_review" 30 >/dev/null
+    run_runner
+    expect "[request] the stop's push waits for the request, and no label" bash -c "[ \"\$(git -C '$T/origin.git' rev-parse 0042-thing)\" = '$H' ] && ! grep -q '^labeled' '$T/calls/seq'"
+    qodo_review "$H" 0 >/dev/null
+    later 660
+  fi
+  run_runner
+  expect "[$kind] the stop's push is made, then the label, no claude call" bash -c "[ \"\$(git -C '$T/origin.git' rev-parse 0042-thing)\" != '$H' ] && grep -q '^labeled 9 needs-help' '$T/calls/seq' && [ ! -e '$T/calls/claude.count' ]"
+done
+# A stop with no label, and the branch since moved: no label, and the review step on the new head.
+review_setup
+ci_green "$H"
+echo "The design is unclear. STOP-REASON" >"$T/stop.md"
+round_agent default "cp '$T/stop.md' .agent/stop.md"
+die_after POST '*/issues/9/comments' '**The runner stopped for help.**'
+run_dying
+undie
+H2=$(push_commit "feat(server): the user's fix")
+pushed_at "$H2" 0
+round_agent default
+later 60
+reset_calls
+run_runner
+expect "a stop superseded by a push: no label" bash -c "! grep -q '^labeled' '$T/calls/seq'"
+expect "a stop superseded by a push: it waits for CI on the new head" grep -q "waiting for CI on $H2" "$T/out"
+# A stop and its labeled event in the same second, then the user removes the label: the next
+# run doesn't add it back.
+review_setup
+ci_green "$H"
+echo "STOP-REASON" >"$T/stop.md"
+round_agent default "cp '$T/stop.md' .agent/stop.md"
+run_runner
+round_agent default
+later 120
+unlabel 60
+reset_calls
+run_runner
+expect "a stop, its label in the same second, then removed: not added back" bash -c "! grep -q '^labeled' '$T/calls/seq'"
+
+# "Agent round 1" posted, its commit in the clone but not on origin (a crash before the push): the
+# next run pushes it, with no claude call. The same with the commit in neither: needs-help. With
+# needs-help removed, the next run doesn't stop again: it runs a round on the head, and its prompt
+# has round 1's comments again.
+for kind in clone neither; do
+  review_setup
+  ci_green "$H"
+  inline "$QODO" "QODO-ROUND-1-COMMENT" 300 >/dev/null
+  round_agent default "$FIX"
+  die_after POST '*/issues/9/comments' '**Agent round 1**'
+  run_dying
+  undie
+  pushed=$(marker_of '**Agent round 1**' | jq -r .pushed)
+  expect "[$kind] a crash before the push: not pushed" [ "$(branch_head)" = "$H" ]
+  [ "$kind" = clone ] || rm -rf "$clone"
+  later 60
+  reset_calls
+  run_runner
+  if [ "$kind" = clone ]; then
+    expect "[clone] the next run pushes it, no claude call" [ "$(branch_head)/$(claude_calls)" = "$pushed/0" ]
+    expect "[clone] and posts the round's reply" [ "$(seq_count '^reply')" -eq 1 ]
+  else
+    expect "[neither] the next run stops: commits lost" bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && jq -r '.[-1].body' '$T/gh/comments.json' | grep -q \"Round 1's commits were lost before the push.\""
+    later 120
+    unlabel 60
+    reset_calls
+    run_runner
+    expect "[neither] needs-help removed: no stop again, a round" bash -c "! grep -q '^labeled' '$T/calls/seq' && [ \"\$(cat '$T/calls/claude.count')\" = 1 ]"
+    expect "[neither] its prompt has round 1's comment again" grep -q QODO-ROUND-1-COMMENT "$T/calls/claude-1.prompt"
+  fi
+done
+
+# "Agent round 1" posted, its commit in the clone, and the branch moved on: the next run doesn't
+# push it, saves it, posts that the push was abandoned, and runs a round on the new head with
+# round 1's comments again, and its report headed "not on the branch". A run after that saves
+# nothing more. With the user then pushing that same commit, round 1 still isn't finished: its
+# reply isn't posted, and its report is "on the branch", with the push abandoned.
+review_setup
+ci_green "$H"
+inline "$QODO" "QODO-ROUND-1-COMMENT" 300 >/dev/null
+round_agent default "$FIX"
+die_after POST '*/issues/9/comments' '**Agent round 1**'
+run_dying
+undie
+pushed=$(marker_of '**Agent round 1**' | jq -r .pushed)
+r1=$(marker_of '**Agent round 1**' | jq -r .id)
+H2=$(push_commit "feat(server): the user's")
+pushed_at "$H2" 0
+round_agent default
+later 60
+ci_green "$H2" 30
+reset_calls
+run_runner
+expect "a moved branch: not pushed" [ "$(branch_head)" = "$H2" ]
+expect "a moved branch: one abandoned comment" [ "$(abandoned_count)" -eq 1 ]
+expect "a moved branch: the bundle is saved" bash -c "ls '$T'/state/jd-cookie-agent/runs/*/commits.bundle >/dev/null 2>&1 && grep -q 'commits.bundle' <<<\"\$(jq -r '.[] | select(.body | contains(\"push was abandoned\")) | .body' '$T/gh/comments.json')\""
+expect "a moved branch: a round with round 1's comments again" grep -q QODO-ROUND-1-COMMENT "$T/calls/claude-1.prompt"
+expect "a moved branch: round 1's report is not on the branch" grep -q 'Round 1 (comment [0-9]*, [0-9TZ:-]*): its commits are not on the branch' "$T/calls/claude-1.prompt"
+later 60
+reset_calls
+run_runner
+expect "a moved branch: the run after saves nothing more" [ "$(abandoned_count)" -eq 1 ]
+git -C "$clone" push -q -f origin "$pushed:refs/heads/0042-thing"
+pushed_at "$pushed" 0
+later 60
+ci_green "$pushed" 30
+inline JD-cookie "OWNER-NEW" 10 >/dev/null
+reset_calls
+run_runner
+expect "the abandoned commit pushed by the user: round 1's reply isn't posted" [ -z "$(reply_rounds | grep -x "$r1")" ]
+expect "the abandoned commit pushed by the user: its report is on the branch, and abandoned" grep -q 'Round 1 (comment [0-9]*, [0-9TZ:-]*): its commits are on the branch; its push was abandoned' "$T/calls/claude-1.prompt"
+
+# "Agent round 1" posted and pushed, its reply not (a crash): the next run posts it, with no claude
+# call. An older round 1, from before needs-help was removed, already replied to the same
+# comment: the new round's reply is still posted. With the comment deleted (404), the reply is
+# dropped, and the run goes on.
+for kind in plain older deleted; do
+  review_setup
+  ci_green "$H"
+  c=$(inline "$QODO" "QODO-INLINE" 300)
+  if [ "$kind" = older ]; then
+    # shellcheck disable=SC2016 # jq's $variables, not the shell's
+    gh_add review-comments --argjson c "$c" --arg b "Old reply
+<!-- jd-cookie-agent v1 $(printf '{"round":1,"to":%s}' "$c" | base64 -w0) -->" --arg t "$(ago 200)" \
+      '. + [{id: 7000, in_reply_to_id: $c, user: {login: "jd-cookie-agent[bot]"}, body: $b, path: "src/file.txt", line: 1, created_at: $t, updated_at: $t}]'
+  fi
+  round_agent default "$FIX"
+  cat >"$T/gh/before" <<'EOF'
+if [ "$method" = POST ] && [[ "$path" == */replies ]] && [ ! -e "$G/died" ]; then
+  : >"$G/died"; pkill -KILL -f "$STUB_REPO/scripts/agent-run.sh"; exit 1
+fi
+EOF
+  run_dying
+  rm -f "$T/gh/before" "$T/gh/died"
+  expect "[$kind] a crash before the reply: pushed, no reply yet" [ "$(seq_count '^reply')" -eq 0 ]
+  # shellcheck disable=SC2016 # jq's $variables, not the shell's
+  [ "$kind" != deleted ] || gh_add review-comments --argjson c "$c" 'map(select(.id != $c))'
+  later 60
+  reset_calls
+  run_runner
+  if [ "$kind" = deleted ]; then
+    expect "[deleted] the reply is dropped, and the run goes on (exit $rc)" bash -c "[ '$rc' = 0 ] && grep -q 'was deleted: its reply is dropped' '$T/out'"
+  else
+    expect "[$kind] the next run posts the reply, no claude call" [ "$(seq_count "^reply $c")/$(claude_calls)" = "1/0" ]
+  fi
+done
+
+# The run dies after setting the title, before its report: the next run runs a new round on the
+# same head, and sets no title unless its agent writes one.
+review_setup
+ci_green "$H"
+round_agent default 'printf "fix(server): a new title\n" >.agent/pr.md'
+die_after PATCH '*/pulls/9'
+run_dying
+undie
+round_agent default
+later 60
+ci_green "$H" 30   # the title's check, after the rename
+reset_calls
+run_runner
+expect "a crash after the title: a new round on the same head, no title" [ "$(posted 'Agent round 2 started')/$(seq_count '^title')" = "1/0" ]
+
+# The push's answer lost (the branch updated, then exit 1): the replies are posted, no abandoned,
+# no needs-help. A push failing without "workflow": exit 1, no label, and the next run pushes the
+# same commit.
+review_setup
+ci_green "$H"
+inline "$QODO" "QODO-INLINE" 300 >/dev/null
+round_agent default "$FIX"
+echo lost >"$T/push.mode"
+run_runner
+rm -f "$T/push.mode"
+expect "a lost answer: pushed, replied, no abandoned, no label" bash -c "[ \"\$(git -C '$T/origin.git' rev-parse 0042-thing)\" != '$H' ] && grep -q '^reply' '$T/calls/seq' && ! grep -q '^labeled' '$T/calls/seq' && ! grep -q 'abandoned' '$T/calls/seq'"
+review_setup
+ci_green "$H"
+round_agent default "$FIX"
+echo fail >"$T/push.mode"
+run_runner
+rm -f "$T/push.mode"
+pushed=$(marker_of '**Agent round 1**' | jq -r .pushed)
+expect "a failed push: exit 1, no label, not pushed" [ "$rc/$(seq_count '^labeled')/$(branch_head)" = "1/0/$H" ]
+later 60
+reset_calls
+run_runner
+expect "a failed push: the next run pushes the same commit" [ "$(branch_head)/$(claude_calls)" = "$pushed/0" ]
+# Failing on every run: the run 61 minutes after the report stops for help.
+review_setup
+ci_green "$H"
+round_agent default "$FIX"
+echo fail >"$T/push.mode"
+run_runner
+later 3660
+reset_calls
+run_runner
+rm -f "$T/push.mode"
+expect "a push failing for 61 minutes: needs-help" bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && jq -r '.[-1].body' '$T/gh/comments.json' | grep -q \"Round 1's push has failed for 60 minutes.\""
+
+# The branch moved back to the parent of reviewed after the run's last fetch: the push fails
+# (the lease), nothing removed comes back, and the push is abandoned.
+review_setup
+ci_green "$H"
+round_agent default "$FIX"
+cat >"$T/gh/after" <<EOF
+if [ "\$method" = POST ] && [ "\$(jq -r '.body | split("\n")[0]' "\$input" 2>/dev/null)" = '**Agent round 1**' ]; then
+  git -C "$T/origin.git" update-ref refs/heads/0042-thing "$H~1"
+fi
+EOF
+run_runner
+rm -f "$T/gh/after"
+expect "the branch moved back: the push is abandoned" [ "$(branch_head)/$(abandoned_count)" = "$(git -C "$T/origin.git" rev-parse "$H~1")/1" ]
+
+# A collected comment that is itself a reply, deleted before the reply; its thread's first
+# comment still there: no reply is posted to the thread for it.
+review_setup
+ci_green "$H"
+later 0
+c=$(inline "$QODO" "QODO-TOP" 300)
+c2=$(inline JD-cookie "OWNER-REPLY" 200 "$c")
+round_agent default
+cat >"$T/gh/after" <<EOF
+if [ "\$method" = POST ] && [ "\$(jq -r '.body | split("\n")[0]' "\$input" 2>/dev/null)" = '**Agent round 1**' ]; then
+  upd 'map(select(.id != $c2))' "\$G/review-comments.json"
+fi
+EOF
+run_runner
+rm -f "$T/gh/after"
+expect "a deleted reply: only the top comment gets a reply" [ "$(seq_count "^reply $c")" -eq 1 ]
+
+# The agent resets the clone to a commit that doesn't build on reviewed: needs-help, no report,
+# nothing pushed. A report whose pushed commit doesn't build on reviewed: the next run doesn't
+# push it.
+review_setup
+ci_green "$H"
+round_agent default 'git reset -q --hard HEAD~1 && echo other >>src/file.txt && git commit -q -am "fix(server): rewritten"'
+run_runner
+expect "history rewritten: needs-help, no report, no push" bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && [ \"\$(git -C '$T/origin.git' rev-parse 0042-thing)\" = '$H' ] && ! grep -q '^comment [0-9]* \*\*Agent round 1\*\*' '$T/calls/seq'"
+expect "history rewritten: the reason" bash -c "jq -r '.[-1].body' '$T/gh/comments.json' | grep -q \"Round 1's commits don't build on $H\""
+review_setup
+ci_green "$H"
+git clone -q "$T/origin.git" "$clone"
+orphan=$(git -C "$clone" commit-tree -m orphan "$(git -C "$clone" rev-parse "HEAD^{tree}")")
+s=$(started_of 1 "$H" 300)
+bot_comment "**Agent round 1**" "{\"round\":1,\"id\":$s,\"reviewed\":\"$H\",\"agents\":\"$H\",\"cutoff\":\"$(ago 200)\",\"pushed\":\"$orphan\",\"failed\":[],\"attempts\":{},\"replies\":[],\"title\":null}" 200 >/dev/null
+later 60
+reset_calls
+run_runner
+expect "a report's commit that doesn't build on reviewed: not pushed, needs-help" bash -c "[ \"\$(git -C '$T/origin.git' rev-parse 0042-thing)\" = '$H' ] && grep -q '^labeled 9 needs-help' '$T/calls/seq'"
+
+# The branch moved while step 2 decides that the old head's 60 minutes are up: no needs-help.
+review_setup
+gh_add activity 'map(if .after == "'"$H"'" then .timestamp = "'"$(ago 3700)"'" else . end)'
+run_of "$H" CI in_progress 3690 >/dev/null
+cat >"$T/gh/after" <<'EOF'
+if [[ "$path" == */actions/runs\?head_sha=* ]] && [ ! -e "$G/moved" ]; then
+  : >"$G/moved"
+  git -C "$STUB_T/claimer" commit -q --allow-empty -m "feat(server): moved" && git -C "$STUB_T/claimer" push -q origin 0042-thing
+fi
+EOF
+run_runner
+rm -f "$T/gh/after"
+expect "the branch moved as the 60 minutes ran out: no needs-help" bash -c "! grep -q '^labeled' '$T/calls/seq'"
+
+# The PR turned into a draft, or closed, while the agent runs: no title, no report, no push, no
+# label. The branch moved while the agent runs: the same, and the run folder has the round's
+# work; the next run runs round 2 on the new head. The branch moved, and the agent writes
+# stop.md: the round is dropped, no needs-help. The title changed while the agent runs and
+# writes a new one: the user's title stays.
+for kind in draft closed moved moved-stop title; do
+  review_setup
+  ci_green "$H"
+  # shellcheck disable=SC2016 # shell for the agent stub (or a stub) to run later
+  case $kind in
+    draft) change='jq "map(.draft = true)" "$STUB_T/gh/pulls.json" >"$STUB_T/gh/p" && mv "$STUB_T/gh/p" "$STUB_T/gh/pulls.json"' ;;
+    closed) change='jq "map(.state = \"closed\")" "$STUB_T/gh/pulls.json" >"$STUB_T/gh/p" && mv "$STUB_T/gh/p" "$STUB_T/gh/pulls.json"' ;;
+    moved | moved-stop) change='git -C "$STUB_T/claimer" commit -q --allow-empty -m "feat(server): moved" && git -C "$STUB_T/claimer" push -q origin 0042-thing' ;;
+    title) change='jq "map(.title = \"feat(server): the user title\")" "$STUB_T/gh/pulls.json" >"$STUB_T/gh/p" && mv "$STUB_T/gh/p" "$STUB_T/gh/pulls.json"' ;;
+  esac
+  more="$FIX
+printf 'fix(server): the agent title\n' >.agent/pr.md
+$change"
+  [ "$kind" != moved-stop ] || more="$more
+echo STOP-REASON >.agent/stop.md"
+  round_agent default "$more"
+  run_runner
+  if [ "$kind" = title ]; then
+    expect "[title] the user's title stays" [ "$(jq -r '.[0].title' "$T/gh/pulls.json")" = 'feat(server): the user title' ]
+    expect "[title] the report says the title wasn't set" [ "$(marker_of '**Agent round 1**' | jq -r .title.set)" = false ]
+  else
+    expect "[$kind] no title, no report, no label" [ "$(seq_count '^title')/$(posted '**Agent round 1**')/$(seq_count '^labeled')" = "0/0/0" ]
+    [ "$kind" = moved ] || [ "$kind" = moved-stop ] || expect "[$kind] no push" [ "$(branch_head)" = "$H" ]
+  fi
+  if [ "$kind" = moved ]; then
+    expect "[moved] the run folder has the round's work" bash -c "ls $(run_dir)/commits.bundle"
+    H2=$(branch_head)
+    pushed_at "$H2" 0
+    later 60
+    ci_green "$H2" 30
+    round_agent default
+    reset_calls
+    run_runner
+    expect "[moved] the next run runs round 2 on the new head" bash -c "grep -q '^comment [0-9]* Agent round 2 started' '$T/calls/seq' && [ \"\$(cat '$T/calls/review-1.head')\" = '$H2' ]"
+  fi
+done
+
+# A job run again during a round that pushes nothing, finishing red with the same job ids and
+# run_attempt 2: no stop; the next run runs a round. A job run again and now in progress: the
+# round posts its report and replies, but neither Ready nor a stop.
+for kind in red in_progress; do
+  review_setup
+  ci=$(run_of "$H" CI failure 600)
+  run_of "$H" "PR title" success 600 >/dev/null
+  inline "$QODO" "QODO-INLINE" 300 >/dev/null
+  if [ "$kind" = red ]; then upd='.run_attempt = 2 | .run_started_at = env.AGENT_RUN_NOW'
+  else upd='.run_attempt = 2 | .status = "in_progress" | .conclusion = null | .run_started_at = env.AGENT_RUN_NOW'; fi
+  round_agent default "jq --argjson id $ci 'map(if .id == \$id then $upd else . end)' \"\$STUB_T/gh/runs.json\" >\"\$STUB_T/gh/r\" && mv \"\$STUB_T/gh/r\" \"\$STUB_T/gh/runs.json\""
+  run_runner
+  expect "[$kind] a job run again during the round: report and reply, no Ready, no stop" \
+    [ "$(posted '**Agent round 1**')/$(seq_count '^reply')/$(posted 'Ready for review by the user.')/$(seq_count '^labeled')" = "1/1/0/0" ]
+  if [ "$kind" = red ]; then
+    round_agent default
+    later 60
+    reset_calls
+    run_runner
+    expect "[red] the next run runs a round" [ "$(claude_calls)" -eq 1 ]
+  fi
+done
+# "Agent round 1" posted, nothing to push, CI red with the job it was given; that job then run
+# again and failed with a new job id: the next run runs a round with the new log.
+review_setup
+ci=$(run_of "$H" CI failure 600)
+run_of "$H" "PR title" success 600 >/dev/null
+run_runner
+expect "CI red, nothing changed: a stop" helped
+later 120
+unlabel 60
+gh_add jobs 'map(select(.run_id != '"$ci"'))'
+fail_jobs "$ci"
+set_run "$ci" '.run_attempt = 2 | .run_started_at = "'"$(ago 30)"'"'
+reset_calls
+run_runner
+expect "a job failing again with a new id: a round with its new log" grep -q "job $(cat "$T/last-job") log line 300 FAILED-LOG-END" "$T/calls/claude-1.prompt"
+# Round 1 given a failed job whose log answered 404, and nothing else new: the next run doesn't run
+# a round for that job (it stops: CI still fails).
+review_setup
+run_of "$H" CI failure 600 >/dev/null
+run_of "$H" "PR title" success 600 >/dev/null
+echo 404 >"$T/gh/logs/$(cat "$T/last-job").code"
+run_runner
+later 120
+unlabel 60
+reset_calls
+run_runner
+expect "a 404 log already given: not a new CI failure" bash -c "grep -q 'a round is needed: needs-help was removed\$' '$T/out'"
+
+# "Agent round 1" posted, nothing to push, CI green, and no Ready (a crash before it): the next run
+# posts it, with no claude call.
+review_setup
+ci_green "$H"
+die_after POST '*/issues/9/comments' '**Agent round 1**'
+run_dying
+undie
+later 60
+reset_calls
+run_runner
+expect "a crash before Ready: the next run posts it, no claude call" [ "$(posted 'Ready for review by the user.')/$(claude_calls)" = "1/0" ]
+
+# An owner comment dated in the cutoff's own second, after the round's read: the next run runs a
+# round with it. An owner comment from before the cutoff, edited after it: the same.
+review_setup
+ci_green "$H"
+old=$(comment JD-cookie "OWNER-OLD" 600)
+run_runner
+comment JD-cookie "OWNER-CUTOFF-SECOND" 0 >/dev/null
+later 60
+reset_calls
+run_runner
+expect "a comment in the cutoff's second: a round with it" grep -q OWNER-CUTOFF-SECOND "$T/calls/claude-1.prompt"
+edit_comment "$old" "OWNER-OLD-EDITED" 0
+later 60
+reset_calls
+run_runner
+expect "an old comment edited after the cutoff: a round with it" grep -q OWNER-OLD-EDITED "$T/calls/claude-1.prompt"
+
+# Rows carried over: round 1 only answering (its rows in its report), and round 2 committing a
+# fix: round 2's prompt has round 1's rows. A stop after two exit-1 review runs, then a round that
+# commits: that round's prompt has the stop's status rows.
+review_setup
+ci_green "$H"
+run_runner
+later 120
+comment JD-cookie "OWNER-ASKS" 60 >/dev/null
+round_agent default "$FIX"
+reset_calls
+run_runner
+expect "rows carried over: round 2's prompt has round 1's rows" grep -q '^| 1 | codex | model-codex | finished | 3s | 1 | 0 | 0 | 0 |$' "$T/calls/claude-1.prompt"
+review_setup
+ci_green "$H"
+printf '1\n1\n' >"$T/review.codes"
+run_runner
+rm -f "$T/review.codes"
+later 120
+unlabel 60
+round_agent default "$FIX"
+reset_calls
+run_runner
+expect "rows carried over: the stop's status rows are in the next round's prompt" grep -q '^| 2 | claude | model-claude | failed (exit 1) | 3s |$' "$T/calls/claude-1.prompt"
+
+# Sizes: a replies.json of 19,900 bytes and a long round.md: the report is posted, under 60,000
+# characters, with round.md cut to fit. Workflow runs enough that the marker would be over 30,000
+# characters: needs-help, and no report.
+review_setup
+ci_green "$H"
+inline "$QODO" "QODO-INLINE" 300 >/dev/null
+# shellcheck disable=SC2016 # shell for the agent stub (or a stub) to run later
+round_agent default 'jq --arg b "$(head -c 19850 /dev/zero | tr "\0" y)" "map(.body = \$b)" .agent/replies.json >.agent/r && mv .agent/r .agent/replies.json
+head -c 70000 /dev/zero | tr "\0" n >.agent/round.md'
+run_runner
+len=$(body_of '**Agent round 1**' | wc -m)
+expect "replies of 19,900 bytes: the report is posted, under 60,000 ($len)" bash -c "[ '$len' -gt 1000 ] && [ '$len' -lt 60000 ]"
+expect "replies of 19,900 bytes: replies.json's size" bash -c "[ \$(wc -c <$(run_dir)/agent-files/replies.json) -ge 19850 ] && [ \$(wc -c <$(run_dir)/agent-files/replies.json) -le 20000 ]"
+review_setup
+ci_green "$H"
+inline "$QODO" "QODO-INLINE" 300 >/dev/null
+jq --arg s "$H" --arg t "$(ago 600)" '. + [range(1200) | {id: (500000 + .), name: "Extra \(.)", head_sha: $s, head_branch: "0042-thing", event: "pull_request",
+  head_repository: {full_name: "JD-cookie/Test01"}, status: "completed", conclusion: "success", created_at: $t, run_started_at: $t, run_attempt: 1}]' \
+  "$T/gh/runs.json" >"$T/gh/r" && mv "$T/gh/r" "$T/gh/runs.json"
+# shellcheck disable=SC2016 # shell for the agent stub (or a stub) to run later
+round_agent default 'jq --arg b "$(head -c 19850 /dev/zero | tr "\0" y)" "map(.body = \$b)" .agent/replies.json >.agent/r && mv .agent/r .agent/replies.json'
+run_runner
+expect "a record too big: needs-help, no report" bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && ! grep -q '^comment [0-9]* \*\*Agent round 1\*\*' '$T/calls/seq'"
+expect "a record too big: the reason" bash -c "jq -r '.[-1].body' '$T/gh/comments.json' | grep -q \"Round 1's record is too big for a comment.\""
+
+# npm ci failing in server/ after the merge: needs-help, no claude call. The branch moved while
+# npm ci runs, and npm ci failing: no needs-help.
+for kind in plain moved; do
+  review_setup
+  ci_green "$H"
+  echo server >"$T/npmci.fail"
+  # shellcheck disable=SC2016 # shell for the agent stub (or a stub) to run later
+  [ "$kind" = plain ] || echo 'git -C "$STUB_T/claimer" commit -q --allow-empty -m "feat(server): moved" && git -C "$STUB_T/claimer" push -q origin 0042-thing' >"$T/npmci.also"
+  run_runner
+  if [ "$kind" = plain ]; then
+    expect "npm ci failing in server: needs-help, no claude call" bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && [ ! -e '$T/calls/claude.count' ] && jq -r '.[-1].body' '$T/gh/comments.json' | grep -q 'npm ci failed in server.'"
+  else
+    expect "npm ci failing as the branch moved: no needs-help" bash -c "! grep -q '^labeled' '$T/calls/seq'"
+  fi
+done
+
+# The merge of main, with rows added at the end of reviewers.md on both sides: both sides' rows
+# (the union driver), no needs-help. That round's push is only the merge, on a head the agents
+# reviewed after it (pushed equals agents): with CI green on it, the next run calls neither the
+# review stub nor claude, and posts Ready. A round that pushed a fix: the next run runs round 2
+# with a review run.
+review_setup
+w=$T/mainside
+git clone -q "$T/origin.git" "$w"
+mkdir -p "$w/.agents/skills/next-ticket"
+printf '.agents/skills/*/reviewers.md merge=union\n' >"$w/.gitattributes"
+printf '| Date | PR |\n|---|---|\n| 1 | first |\n' >"$w/.agents/skills/next-ticket/reviewers.md"
+git -C "$w" add -A && git -C "$w" -c user.name=x -c user.email=x@example.invalid commit -q -m "chore: rows"
+git -C "$w" push -q origin main
+git -C "$T/claimer" fetch -q origin && git -C "$T/claimer" merge -q --no-edit origin/main 2>/dev/null
+echo '| 2 | from the branch |' >>"$T/claimer/.agents/skills/next-ticket/reviewers.md"
+git -C "$T/claimer" -c user.name=x -c user.email=x@example.invalid commit -q -am "chore: a branch row"
+git -C "$T/claimer" push -q origin 0042-thing
+echo '| 3 | from main |' >>"$w/.agents/skills/next-ticket/reviewers.md"
+git -C "$w" -c user.name=x -c user.email=x@example.invalid commit -q -am "chore: a main row"
+git -C "$w" push -q origin main
+H=$(branch_head)
+pushed_at "$H" 600
+ci_green "$H"
+run_runner
+H2=$(branch_head)
+expect "the union merge: no needs-help, the merge pushed" bash -c "! grep -q '^labeled' '$T/calls/seq' && [ '$H2' != '$H' ]"
+expect "the union merge: both sides' rows" bash -c "git -C '$T/origin.git' show $H2:.agents/skills/next-ticket/reviewers.md | grep -q 'from the branch' && git -C '$T/origin.git' show $H2:.agents/skills/next-ticket/reviewers.md | grep -q 'from main'"
+expect "the merge only: pushed equals agents" [ "$(marker_of '**Agent round 1**' | jq -r '.pushed == .agents')" = true ]
+pushed_at "$H2" 0
+later 60
+ci_green "$H2" 30
+reset_calls
+run_runner
+expect "the merge only: the next run posts Ready, no review run, no claude" [ "$(posted 'Ready for review by the user.')/$(review_calls)/$(claude_calls)" = "1/0/0" ]
+review_setup
+ci_green "$H"
+round_agent default "$FIX"
+run_runner
+H2=$(branch_head)
+pushed_at "$H2" 0
+later 60
+ci_green "$H2" 30
+round_agent default
+reset_calls
+run_runner
+expect "a fix pushed (pushed isn't agents): round 2 with a review run" [ "$(posted 'Agent round 2 started')/$(review_calls)" = "1/1" ]
+result 13 "the round limit, and crashes in a round"
+
+# ---- 14. Done, and the rest ----------------------------------------------------------------
+
+# Done: CI green on a head no round has reviewed, and the agent changing nothing: one review run,
+# one claude call, "Agent round 1" and Ready in that same run; no tracked file changed in the
+# clone, nothing pushed. A second run calls neither again, and posts nothing.
+review_setup
+ci_green "$H"
+run_runner
+expect "done: review and claude once, the report, then Ready" [ "$(review_calls)/$(claude_calls)/$(posted '**Agent round 1**')/$(posted 'Ready for review by the user.')" = "1/1/1/1" ]
+expect "done: no tracked file changed in the clone" [ -z "$(git -C "$clone" status --porcelain --untracked-files=no)" ]
+expect "done: nothing pushed" [ "$(branch_head)" = "$H" ]
+later 60
+reset_calls
+run_runner
+expect "done: a second run does nothing" quiet
+# CI stays red: a failed job, and the agent changing nothing: needs-help, and no Ready.
+review_setup
+run_of "$H" CI failure 600 >/dev/null
+run_of "$H" "PR title" success 600 >/dev/null
+run_runner
+expect "CI stays red: needs-help with the reason, no Ready" bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && jq -r '.[-1].body' '$T/gh/comments.json' | grep -q 'CI still fails, and round 1 changed nothing.' && ! grep -q 'Ready for review' '$T/calls/seq'"
+# A title change in a round: set, the report, no push, no Ready. The next run, with the title
+# check's new run green, posts Ready, with no claude call. A title commitlint rejects fails the
+# try, and isn't set.
+review_setup
+ci_green "$H"
+round_agent default 'printf "fix(server): a better title\n" >.agent/pr.md'
+run_runner
+expect "a title change: set, the report, no push, no Ready" [ "$(seq_count '^title 9 fix(server): a better title')/$(posted '**Agent round 1**')/$(branch_head)/$(posted 'Ready for review by the user.')" = "1/1/$H/0" ]
+later 60
+ci_green "$H" 30
+round_agent default
+reset_calls
+run_runner
+expect "a title change: the next run posts Ready, no claude call" [ "$(posted 'Ready for review by the user.')/$(claude_calls)" = "1/0" ]
+review_setup
+ci_green "$H"
+round_agent 1 'printf "Bad title\n" >.agent/pr.md'
+run_runner
+expect "a bad title: the try fails, and it isn't set" bash -c "[ \"\$(cat '$T/calls/claude.count')\" = 2 ] && ! grep -q '^title' '$T/calls/seq' && grep -q 'fails commitlint' '$T/calls/claude-2.prompt'"
+
+# Main moved on: after Ready, main one commit ahead and nothing else new: no claude call. With a
+# new owner comment too: a round, whose review run sees the merge of main, and whose push holds
+# the merge.
+review_setup
+ci_green "$H"
+run_runner
+w=$T/mainside
+git clone -q "$T/origin.git" "$w"
+echo "on main" >"$w/src/main.txt"
+git -C "$w" add -A && git -C "$w" -c user.name=x -c user.email=x@example.invalid commit -q -m "feat(server): main moves"
+git -C "$w" push -q origin main
+later 60
+reset_calls
+run_runner
+expect "main moved on, nothing else: no claude call" [ "$(claude_calls)" -eq 0 ]
+comment JD-cookie "OWNER-AFTER-MAIN" 0 >/dev/null
+later 60
+reset_calls
+run_runner
+merge=$(cat "$T/calls/review-1.head" 2>/dev/null)
+expect "main moved on and a comment: a round whose review run sees the merge" bash -c "[ \"\$(cat '$T/calls/claude.count')\" = 1 ] && git -C '$T/origin.git' merge-base --is-ancestor main '$merge'"
+expect "main moved on and a comment: the push holds the merge" [ "$(branch_head)" = "$merge" ]
+
+# Qodo's review after Ready: an owner's request, then Qodo's review comment naming the head,
+# settled, with one finding: a round with the comment, without a review run. The agent fixing it:
+# the round pushes, and the run after that, on the new head, runs a round with a review run.
+review_setup
+ci_green "$H"
+run_runner
+comment JD-cookie "/agentic_review" 0 >/dev/null
+later 30
+qodo_review "$H" 0 "1. QODO-FINDING-AFTER-READY." >/dev/null
+later 660
+round_agent default "$FIX"
+reset_calls
+run_runner
+expect "Qodo after Ready: a round with its comment, no review run" bash -c "[ \"\$(cat '$T/calls/claude.count')\" = 1 ] && [ ! -e '$T/calls/review.count' ] && grep -q QODO-FINDING-AFTER-READY '$T/calls/claude-1.prompt'"
+H2=$(branch_head)
+expect "Qodo after Ready: the fix is pushed" [ "$H2" != "$H" ]
+pushed_at "$H2" 0
+later 60
+ci_green "$H2" 30
+round_agent default
+reset_calls
+run_runner
+expect "Qodo after Ready: the next run, on the new head, has a review run" [ "$(review_calls)/$(claude_calls)" = "1/1" ]
+
+# A draft PR is paused: needs-help removed from a draft, or a PR the owner turned into a draft:
+# no claude call, nothing posted, not marked ready, no other ticket claimed. Marked ready again:
+# the next run waits for CI, then runs a round.
+for kind in removed drafted; do
+  review_setup
+  ci_green "$H"
+  gh_add pulls 'map(.draft = true)'
+  [ "$kind" = drafted ] || { gh_add pulls 'map(.labels += [{name: "needs-help"}])'; unlabel 60; }
+  before=$(git -C "$T/origin.git" for-each-ref)
+  run_runner
+  expect "[$kind] a draft: nothing happens" bash -c "[ ! -e '$T/calls/claude.count' ] && ! grep -q '^comment\|^labeled\|^title' '$T/calls/seq' && grep -q 'PR #9 is a draft' '$T/out'"
+  expect "[$kind] a draft: no other ticket claimed" [ "$(git -C "$T/origin.git" for-each-ref)" = "$before" ]
+done
+gh_add pulls 'map(.draft = false)'
+event ready_for_review 0
+echo '[]' >"$T/gh/runs.json"   # no runs on the head yet: CI not done
+pushed_at "$H" 0
+later 60
+reset_calls
+run_runner
+expect "marked ready again: it waits for CI" quiet
+ci_green "$H" 30
+reset_calls
+run_runner
+expect "marked ready again, CI green: a round" [ "$(claude_calls)" -eq 1 ]
+# A stop's draft whose labels call failed: part 1's repair adds both labels, and the review step
+# doesn't run.
+setup
+claim_branch "$AGENT"
+printf '[{"number":9,"state":"open","draft":true,"labels":[],"body":"**The runner stopped for help.**\\n\\nThe checks still fail.","head":{"ref":"0042-thing"}}]\n' >"$T/gh/pulls.json"
+run_runner
+expect "a stop's draft without labels: both added, no review step" bash -c "[ \"\$(tr '\n' ' ' <'$T/calls/pr-9.labels')\" = 'agent-run needs-help ' ] && ! grep -q 'the review step' '$T/out'"
+
+# A conflict with main: needs-help, and neither the review stub nor claude.
+review_setup
+ci_green "$H"
+w=$T/mainside
+git clone -q "$T/origin.git" "$w"
+echo "main's line" >"$w/src/file.txt"
+git -C "$w" -c user.name=x -c user.email=x@example.invalid commit -q -am "feat(server): conflicting"
+git -C "$w" push -q origin main
+run_runner
+expect "a conflict with main: needs-help, no review run, no claude call" bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && [ ! -e '$T/calls/review.count' ] && [ ! -e '$T/calls/claude.count' ] && jq -r '.[-1].body' '$T/gh/comments.json' | grep -q 'Merging main has a conflict.'"
+
+# A workflow change in a round: the push refused: needs-help, and the run folder has the round's
+# merge of main in commits.bundle. With needs-help removed, the next run doesn't try that push
+# again.
+review_setup
+ci_green "$H"
+w=$T/mainside
+git clone -q "$T/origin.git" "$w"
+echo "on main" >"$w/src/main.txt"
+git -C "$w" add -A && git -C "$w" -c user.name=x -c user.email=x@example.invalid commit -q -m "feat(server): main moves"
+git -C "$w" push -q origin main
+mainsha=$(git -C "$w" rev-parse HEAD)
+round_agent default "$FIX"
+echo workflow >"$T/push.mode"
+run_runner
+rm -f "$T/push.mode"
+r=$(run_dir)
+expect "a refused push: needs-help" helped
+expect "a refused push: the bundle has the merge of main" bash -c "git -C '$T/claimer' fetch -q '$r/commits.bundle' HEAD && git -C '$T/claimer' merge-base --is-ancestor $mainsha FETCH_HEAD"
+later 120
+unlabel 60
+reset_calls
+echo workflow >"$T/push.mode"
+run_runner
+rm -f "$T/push.mode"
+expect "a refused push, needs-help removed: not tried again (only the new round pushes)" awk '/^claude/ { c = 1 } /^push/ && !c { bad = 1 } END { exit bad }' "$T/calls/seq"
+expect "a refused push, needs-help removed: abandoned" [ "$(abandoned_count)" -eq 1 ]
+
+# The setup check: fails with no jq on PATH, with a jq that is 1.5, and with no opencode on
+# PATH; passes with them all and the review files beside the runner.
+setup
+run_runner check
+expect "the setup check passes with everything" [ "$rc" -eq 0 ]
+expect "the setup check: the review files" grep -q 'ok: .*/scripts/agent-review/opencode.md exists' "$T/out"
+expect "the setup check: the activity call" grep -q "ok: the App can read the repo's activity" "$T/out"
+# shellcheck disable=SC2016 # the stub's own $1 and $@
+printf '#!/bin/sh\nif [ "$1" = --version ]; then echo jq-1.5; else exec %s "$@"; fi\n' "$(command -v jq)" >"$T/bin/jq"
+chmod +x "$T/bin/jq"
+run_runner check
+expect "jq 1.5: the setup check fails" bash -c "[ '$rc' = 1 ] && grep -q 'FAIL: jq 1.6 or later is needed, found jq-1.5' '$T/out'"
+rm -f "$T/bin/jq"
+# check_without <command>: the setup check with a PATH that has every command but that one:
+# the stubs, and links to the rest of PATH in one folder.
+check_without() {
+  local d f n dirs
+  rm -rf "$T/without"; mkdir -p "$T/without"
+  IFS=: read -ra dirs <<<"$ORIG_PATH"
+  for d in "${dirs[@]}"; do
+    for f in "$d"/*; do
+      n=$(basename "$f")
+      [ "$n" = "$1" ] || [ -e "$T/without/$n" ] || [ ! -x "$f" ] || ln -s "$f" "$T/without/$n"
+    done
+  done
+  mv "$T/bin/$1" "$T/$1.stub" 2>/dev/null
+  rc=0
+  (cd "$repo" && PATH="$T/bin:$T/without" timeout 300 "$runner" check) >"$T/out" 2>&1 || rc=$?
+  [ ! -e "$T/$1.stub" ] || mv "$T/$1.stub" "$T/bin/$1"
+}
+check_without opencode
+expect "no opencode: the setup check fails" bash -c "[ '$rc' = 1 ] && grep -q \"FAIL: opencode isn't on PATH\" '$T/out'"
+check_without jq
+expect "no jq: the setup check fails" bash -c "[ '$rc' = 1 ] && grep -q \"FAIL: jq isn't on PATH\" '$T/out'"
+echo 500 >"$T/gh/activity.code"
+run_runner check
+expect "the activity call refused: the setup check fails" bash -c "[ '$rc' = 1 ] && grep -q 'FAIL: the App.s token couldn.t read' '$T/out'"
+
+# The stop comment on an open PR: the stop mark first, the open PR's last line, and neither
+# part 1's "mark this PR ready for review" nor an agent's PR description.
+review_setup
+ci_green "$H"
+echo "The design is wrong about X. STOP-MD-TEXT" >"$T/stop.md"
+round_agent default "cp '$T/stop.md' .agent/stop.md"
+run_runner
+b=$(last_body)
+expect "stop.md in a round: needs-help with stop.md as the comment" bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && grep -q STOP-MD-TEXT <<<\"\$(jq -r '.[-1].body' '$T/gh/comments.json')\""
+expect "stop.md in a round: no new PR" [ "$(prs)" -eq 0 ]
+expect "the stop comment starts with the stop mark" [ "$(head -n 1 <<<"$b")" = '**The runner stopped for help.**' ]
+expect "the stop comment has the open PR's last line" grep -qxF 'Fix what is needed by hand, then remove the needs-help label to let the runner go on. Removing it resets the round count.' <<<"$b"
+expect "the stop comment has no 'mark this PR ready'" bash -c "! grep -q 'mark this PR ready for review' <<<'$(tr "'" ' ' <<<"$b")'"
+expect "the stop comment has no PR description" bash -c "! grep -q \"## The agent.s PR description\" <<<'$(tr "'" ' ' <<<"$b")'"
+
+# No reports posted: with the stub's reports holding REPORT-ONLY-TEXT, no comment the run posts
+# has it, or the run folder's path; round.md's text is there.
+review_setup
+ci_green "$H"
+inline "$QODO" "QODO-INLINE" 300 >/dev/null
+run_runner
+posted_text=$(jq -r '.[] | select(.user.login == "jd-cookie-agent[bot]") | .body' "$T/gh/comments.json" "$T/gh/review-comments.json")
+expect "no reports posted: no REPORT-ONLY-TEXT" bash -c "! grep -q REPORT-ONLY-TEXT <<<'$(tr "'" ' ' <<<"$posted_text")'"
+expect "no reports posted: no run folder path" bash -c "! grep -q '$XDG_STATE_HOME' <<<'$(tr "'" ' ' <<<"$posted_text")'"
+expect "no reports posted: round.md's text is there" grep -q ROUND-NOTES <<<"$posted_text"
+result 14 "done, red CI, titles, main, Qodo after ready, drafts, conflicts, refused pushes, the setup check, and what's posted"
 
 [ "$failures" -eq 0 ] || exit 1
