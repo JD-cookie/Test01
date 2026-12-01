@@ -67,7 +67,7 @@ fi
 [ -n "$script" ] && bash "$script"
 ```
 
-Run it in the background: a run can take longer than your foreground command limit (Claude Code's is 10 minutes). Leave the checkout alone until it's done: a change there reads as a write (exit 4). If a copy fails, it stops before running anything: tell the user, as for exit 7. It reviews the branch's commits since `main` with five reviewers at once (Codex, Claude Code, and opencode with each of its models), read-only, in a throwaway clone, and prints a summary and its run folder. It doesn't judge the findings; you do. The runner doesn't run it yet (ticket 0009's redesign will), so the runner's agent skips this part. What to do on each exit:
+Run it in the background: a run can take longer than your foreground command limit (Claude Code's is 10 minutes). Leave the checkout alone until it's done: a change there reads as a write (exit 4). If a copy fails, it stops before running anything: tell the user, as for exit 7. It reviews the branch's commits since `main` with five reviewers at once (Codex, Claude Code, and opencode with each of its models), read-only, in a throwaway clone, and prints a summary and its run folder. It doesn't judge the findings; you do. The runner's build doesn't run it: its agent skips this part, and the runner runs it itself in each review round of its PRs (the review step in `docs/features/0007-agent-runner.md`). What to do on each exit:
 - **0:** check each finding: open the file and line it names, then keep it (fix it in a new commit, and run `npm run check` again), answer it (it's right as it is, with the reason), or drop it (no evidence, or evidence that doesn't show it). Say in the PR's body what the run found and what was done, naming any reviewer that didn't finish.
 - **1** (no reviewer finished): run it once more. If it fails again, open the PR anyway, and say so in its body: the reviewers are a help, not a gate.
 - **2:** look at what's uncommitted. If it's yours, commit it and run it again; if it isn't (a file you didn't write), stop and tell the user. **3:** nothing to review; go on.
@@ -89,7 +89,7 @@ Then open the PR:
 
 ## 4. Take it through review
 
-Qodo doesn't review a PR on its own: the repo's `.pr_agent.toml` turns its automatic review off, and it reviews when asked, with a `/agentic_review` comment ("Code review" in `docs/devops.md`). So the PR is asked for one Qodo review, once it's ready, and for a second, last one only if code changed after it. (The runner's PRs are asked for by the user, until ticket 0009.)
+Qodo doesn't review a PR on its own: the repo's `.pr_agent.toml` turns its automatic review off, and it reviews when asked, with a `/agentic_review` comment ("Code review" in `docs/devops.md`). So the PR is asked for one Qodo review, once it's ready, and for a second, last one only if code changed after it. (The runner's PRs are asked for by the user, once the runner comments `Ready for review by the user.`, until "The runner asks Qodo to review its PRs" in the backlog is built.)
 
 ### Ask Qodo once
 
