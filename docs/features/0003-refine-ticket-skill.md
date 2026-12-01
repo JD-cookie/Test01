@@ -90,6 +90,8 @@ The user asks an agent to refine an item, for example "refine the delete-expired
 
    Any command that fails stops the skill: a check that couldn't run hasn't passed.
 
+   **Its review.** The ready PR is taken through review like any PR, except that nobody asks Qodo for one (a `/agentic_review` comment, see "Code review" in [docs/devops.md](../devops.md)): it's docs only, two independent agents reviewed the doc in the refinement, and Qodo skipped every ready PR so far as "judged trivial". The user can still ask by hand.
+
    The refinement's doc changes are one commit, and the ready edit is a second commit on top, so a lost race undoes only the second. The skill's step 9 has the exact commands. Until `scripts/ticket.sh ready` exists (see the backlog), the skill follows these steps by hand. Once it exists, the command does them. If the user says no, or asks for changes, the skill keeps the doc `designed`, makes the changes, and goes back to step 4. If the user wants to stop there, the skill asks whether to open a PR with the doc changes, status still `designed`, on `refine-<slug>`, and pushes it only on a yes.
 
 At any step, the user can stop. The doc keeps whatever was settled so far, and the status stays `designed`.
@@ -185,3 +187,4 @@ Each check is run by hand, with the transcript or the PR as the evidence, becaus
 - 0003: A skill that gets a ticket ready to build ([ticket](../tickets/0003-refine-ticket-skill.md))
 - 0006: Keep the spec separate from the ticket history ([ticket](../tickets/0006-spec-and-tickets.md))
 - 0008: Mark a blocked ticket `ready` before its blockers are built ([ticket](../tickets/0008-ready-before-blockers.md))
+- 0012: Ask Qodo once per PR ([ticket](../tickets/0012-qodo-once-per-pr.md))

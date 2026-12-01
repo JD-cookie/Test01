@@ -27,3 +27,8 @@ A reviewer that didn't finish gets its status and no counts (leave them empty).
 | 2026-11-29 | 0010-agent-pr-reviews | 567aa33 | opencode-glm-5.3 | ollama-cloud/glm-5.3 | finished | 7 | 0 | 0 | 3 |
 | 2026-11-29 | 0010-agent-pr-reviews | 567aa33 | opencode-kimi-k3.1-pro | ollama-cloud/kimi-k3.1-pro | finished | 2 | 0 | 0 | 2 |
 | 2026-11-29 | 0010-agent-pr-reviews | 567aa33 | opencode-deepseek-v4-pro | ollama-cloud/deepseek-v4-pro | finished | 2 | 0 | 1 | 1 |
+| 2026-11-30 | 0012-qodo-once-per-pr | 2eed48a | codex | gpt-6.2-sol | finished | 5 | 0 | 0 | 2 |
+| 2026-11-30 | 0012-qodo-once-per-pr | 2eed48a | claude | default | finished | 9 | 0 | 0 | 7 |
+| 2026-11-30 | 0012-qodo-once-per-pr | 2eed48a | opencode-glm-5.3 | ollama-cloud/glm-5.3 | finished | 2 | 0 | 0 | 2 |
+| 2026-11-30 | 0012-qodo-once-per-pr | 2eed48a | opencode-kimi-k3.1-pro | ollama-cloud/kimi-k3.1-pro | finished | 2 | 0 | 0 | 1 |
+| 2026-11-30 | 0012-qodo-once-per-pr | 2eed48a | opencode-deepseek-v4-pro | ollama-cloud/deepseek-v4-pro | finished | 1 | 0 | 0 | 1 |

@@ -8,7 +8,7 @@ Before a PR opens, `scripts/agent-review.sh` reviews the branch's commits since 
 
 **For whom:** the owner, whose obvious problems are found by reviewers already paid for, before Qodo is asked; and the agents that build tickets.
 
-**What it doesn't do:** Qodo still reviews every PR. The runner doesn't run the script yet (ticket 0009's redesign will). The reports stay on the machine: they're often wrong until checked, and the PRs are public. `refine-ticket`'s reviewers are separate ([0003-refine-ticket-skill.md](0003-refine-ticket-skill.md)).
+**What it doesn't do:** replace Qodo's review: Qodo is still asked, with a `/agentic_review` comment, once this review's findings are handled and CI is green ("Code review" in [docs/devops.md](../devops.md)). The runner doesn't run the script yet (ticket 0009's redesign will). The reports stay on the machine: they're often wrong until checked, and the PRs are public. `refine-ticket`'s reviewers are separate ([0003-refine-ticket-skill.md](0003-refine-ticket-skill.md)).
 
 ## Concepts
 
@@ -107,3 +107,4 @@ Checks 1 to 8 are in `scripts/test/agent-review.test.sh`, on a scratch repo with
 ## Changes
 
 - 0010: Agent reviews of a PR on our subscriptions ([ticket](../tickets/0010-agent-pr-reviews.md))
+- 0012: Ask Qodo once per PR ([ticket](../tickets/0012-qodo-once-per-pr.md))

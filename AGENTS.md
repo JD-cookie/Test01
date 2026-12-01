@@ -127,6 +127,6 @@ A skill copied from elsewhere, like `grilling` from [Matt Pocock's skills](https
 
 ## Working in this repo
 
-- Branch from `main` and open a PR. Don't push to `main` directly. PRs get a Qodo review, and every finding is either fixed or answered with the reason.
+- Branch from `main` and open a PR. Don't push to `main` directly. PRs get a Qodo review, and every finding is either fixed or answered with the reason. Qodo reviews only when asked, with a `/agentic_review` comment on the PR: whoever opens it asks once it's ready (CI green on its head, and the branch up to date with `main`), and asks a second, last time only if code outside `docs/` changed after Qodo's review. The `next-ticket` skill's step 4 has the exact steps; `refine-ticket`'s ready PRs don't ask. See "Code review" in `docs/devops.md`.
 - Keep `STATUS.md` up to date while working: it's how the next session picks up where this one stopped.
 - Never commit secrets. Configuration is in environment variables (`server/.env` locally, which is git-ignored). See `docs/devops.md`.
