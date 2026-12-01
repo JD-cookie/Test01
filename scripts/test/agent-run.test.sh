@@ -2300,13 +2300,14 @@ expect "history rewritten: the reason" bash -c "jq -r '.[-1].body' '$T/gh/commen
 review_setup
 ci_green "$H"
 git clone -q "$T/origin.git" "$clone"
-orphan=$(git -C "$clone" commit-tree -m orphan "$(git -C "$clone" rev-parse "HEAD^{tree}")")
+orphan=$(git -C "$clone" -c user.name=x -c user.email=x@example.invalid commit-tree -m orphan "$(git -C "$clone" rev-parse "HEAD^{tree}")")
 s=$(started_of 1 "$H" 300)
 bot_comment "**Agent round 1**" "{\"round\":1,\"id\":$s,\"reviewed\":\"$H\",\"agents\":\"$H\",\"cutoff\":\"$(ago 200)\",\"pushed\":\"$orphan\",\"failed\":[],\"attempts\":{},\"replies\":[],\"title\":null}" 200 >/dev/null
 later 60
 reset_calls
 run_runner
 expect "a report's commit that doesn't build on reviewed: not pushed, needs-help" bash -c "[ \"\$(git -C '$T/origin.git' rev-parse 0042-thing)\" = '$H' ] && grep -q '^labeled 9 needs-help' '$T/calls/seq'"
+expect "a report's commit that doesn't build on reviewed: the reason" bash -c "jq -r '.[-1].body' '$T/gh/comments.json' | grep -q \"Round 1's commits don't build on $H\""
 
 # The branch moved while step 2 decides that the old head's 60 minutes are up: no needs-help.
 review_setup
@@ -2521,7 +2522,7 @@ printf '.agents/skills/*/reviewers.md merge=union\n' >"$w/.gitattributes"
 printf '| Date | PR |\n|---|---|\n| 1 | first |\n' >"$w/.agents/skills/next-ticket/reviewers.md"
 git -C "$w" add -A && git -C "$w" -c user.name=x -c user.email=x@example.invalid commit -q -m "chore: rows"
 git -C "$w" push -q origin main
-git -C "$T/claimer" fetch -q origin && git -C "$T/claimer" merge -q --no-edit origin/main 2>/dev/null
+git -C "$T/claimer" fetch -q origin && git -C "$T/claimer" -c user.name=x -c user.email=x@example.invalid merge -q --no-edit origin/main
 echo '| 2 | from the branch |' >>"$T/claimer/.agents/skills/next-ticket/reviewers.md"
 git -C "$T/claimer" -c user.name=x -c user.email=x@example.invalid commit -q -am "chore: a branch row"
 git -C "$T/claimer" push -q origin 0042-thing
