@@ -91,3 +91,15 @@ One row per reviewer per round. **Kept** findings were fixed in the doc or turne
 | 2026-11-30 | Ask Qodo once per PR | 7 | opencode | ollama-cloud/deepseek-v4-pro | 0 | 0 | 0 |
 | 2026-11-30 | Ask Qodo once per PR | 8 | Codex | gpt-6.2-sol | 5 | 0 | 0 |
 | 2026-11-30 | Ask Qodo once per PR | 8 | opencode | ollama-cloud/deepseek-v4-pro | 0 | 0 | 0 |
+| 2026-11-30 | The runner reviews its PRs with our agents | 1 | Codex | gpt-6.2-sol | 10 | 1 | 1 |
+| 2026-11-30 | The runner reviews its PRs with our agents | 1 | opencode | ollama-cloud/kimi-k3.1-pro | 10 | 2 | 0 |
+| 2026-11-30 | The runner reviews its PRs with our agents | 2 | Codex | gpt-6.1-terra | 2 | 0 | 0 |
+| 2026-11-30 | The runner reviews its PRs with our agents | 2 | opencode | ollama-cloud/kimi-k3.1-pro | 5 | 0 | 0 |
+| 2026-11-30 | The runner reviews its PRs with our agents | 3 | Codex | gpt-6.1-terra | 1 | 0 | 0 |
+| 2026-11-30 | The runner reviews its PRs with our agents | 3 | opencode | ollama-cloud/kimi-k3.1-pro | 3 | 0 | 0 |
+| 2026-11-30 | The runner reviews its PRs with our agents | 4 | Codex | gpt-6.1-terra | 1 | 0 | 0 |
+| 2026-11-30 | The runner reviews its PRs with our agents | 4 | opencode | ollama-cloud/kimi-k3.1-pro | 2 | 2 | 0 |
+| 2026-11-30 | The runner reviews its PRs with our agents | 5 | Codex | gpt-6.1-sol | 0 | 0 | 0 |
+| 2026-11-30 | The runner reviews its PRs with our agents | 5 | Claude Code | default | 4 | 0 | 0 |
+| 2026-11-30 | The runner reviews its PRs with our agents | 6 | Codex | gpt-6.1-sol | 1 | 0 | 0 |
+| 2026-11-30 | The runner reviews its PRs with our agents | 6 | Claude Code | default | 2 | 0 | 0 |
