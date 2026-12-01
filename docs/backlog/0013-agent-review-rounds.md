@@ -1,6 +1,6 @@
 # The runner reviews its PRs with our agents
 
-Status: **designed**. When the user marks it `ready`, it gets a number and this doc is renamed `NNNN-agent-review-rounds.md`. In the PR that builds it, it moves to `docs/tickets/` (ticket 0006's layout), and that PR edits the runner's spec doc, `docs/features/0007-agent-runner.md`, in place.
+Status: ready (2026-11-30), as ticket 0013. In the PR that builds it, it moves to `docs/tickets/` (ticket 0006's layout), and that PR edits the runner's spec doc, `docs/features/0007-agent-runner.md`, in place.
 
 This is part 2 of the runner, split on 2026-11-19 from "An agent that builds ready tickets on a timer", and redesigned on 2026-11-30 after tickets 0010 and 0012 were built:
 1. [A runner that builds a ready ticket into a PR](../features/0007-agent-runner.md): the runner, run by hand. **Blocks this one.**
@@ -327,6 +327,7 @@ Redesigned on 2026-11-30 by Claude Code (claude-opus-5-5), after tickets 0010 an
   - Q9, rows in `reviewers.md` conflicting in the round's merge of `main` → git's `union` merge driver for both results tables, in a new `.gitattributes` (2026-11-30).
   - Q10, posting the reviewers' findings on the public PR → only each finding's checked outcome and a reviewer table without local paths; the raw reports stay on the machine, as 0010 keeps them (2026-11-30).
   - Q11, how to go on after round 5 still had blocking findings → fix them, and run round 6 with Codex and Claude Code (opencode had hit Ollama's session limit in round 5) (2026-11-30).
+- **Approved by the user:** 2026-11-30.
 - **Review round 1:** Codex (gpt-6.2-sol) and opencode (ollama-cloud/kimi-k3.1-pro).
   - Restatements: both match (the owner; the runner's open PRs reviewed by our agents and CI in recorded rounds, before the owner's time and Qodo's reviews; ready or `needs-help` after 5).
   - Finding (Codex 1, opencode 1; blocking, needs a run): the review script's `git clone --no-local .` is refused under the runner's `GIT_ALLOW_PROTOCOL=https`. Evidence: `scripts/agent-run.sh:30`, `scripts/agent-review.sh:112`; probed: `fatal: transport 'file' not allowed`, exit 128. Done: fixed, the review run gets `GIT_ALLOW_PROTOCOL=file` (check 2).
