@@ -269,7 +269,7 @@ Checks 1 to 5 are in `scripts/test/agent-run.test.sh`, on part 1's scratch setup
    - With a round's push finished by step 1, the run posts the round's replies and exits, and calls `claude` 0 times; the next run checks out the new head.
    - With a job run again during a round that pushes nothing, finishing red with the same job ids and `run_attempt` 2, the round posts no stop, and the next run runs a round.
    - With an abandoned round's commit pushed again by the user, the next prompt heads its report "on the branch" and says it was abandoned.
-   - With a stop comment and its `labeled` event in the same second, and the user then removing the label, the next run doesn't add it back. With an `Agent round 1 started` in the same second as an `unlabeled` event, it counts toward the new 4.
+   - With a stop comment and its `labeled` event in the same second, and the user then removing the label, the next run doesn't add it back. With an `Agent round 1 started` in the same second as an `unlabeled` event, it counts toward the 5 after it.
    - With a workflow run on the head at `run_attempt` 2, higher than in the last finished round's `attempts`, and the same failed job ids, the next run runs a round.
    - With the branch moved while `npm ci` runs, and `npm ci` failing, the run adds no `needs-help` and exits.
    - With `npm ci` failing in `server/` after the merge, the run adds `needs-help` with "npm ci failed in server.", and calls `claude` 0 times.
@@ -410,3 +410,35 @@ Redesigned on 2026-11-30 by Claude Code (claude-opus-5-5), after tickets 0010 an
 - 2026-12-01, while building: a skip or a notice is a comment of its own. Qodo's review comment on PR #32 carries the skip's words ("judged trivial and was not reviewed") under its heading; read as a skip, it settled a request at once, even while a later review was running, and its text was left out of the round. So it stays the review comment, settled and collected by those rules. Qodo's other notices, comments that start with a `<!-- qodo:… -->` marker (such as `<!-- qodo:trial-expiring -->` on PR #22, which Qodo kept editing), are left out like its skips, so an edit to one doesn't cost a round. Found by the tests once they used Qodo's real comments as fixtures.
 - 2026-12-01, while building: the tests print the five checks as `ok 10` to `ok 14`, after part 1's checks 1 to 6 in the same file, as the runner's spec numbers them; check 7 is the spec's check 15.
 - From the first design, unchanged (2026-11-25/26): the ticket doc's "Delivery and review" is updated only in a round that commits a fix (Q3 then); a push during a round drops the round (Q5 then); a draft PR is paused (Q8 then); `main` moving on isn't a reason for a round (Q7 then).
+
+## Delivery and review
+
+Built 2026-12-01 on the branch `0013-agent-review-rounds`, by Claude Code (claude-opus-5-5), in a session with the user, as "Tasks for the user" asks. The claim was made by name (`scripts/ticket.sh claim 0013-agent-review-rounds claude-00cb8987`, claim `62d6f957`), in a worktree of its own, and the runner wasn't run while the ticket was free.
+
+**Changed from the version marked ready,** decided in the build and written into the sections above and the runner's spec:
+- Step 10 checks that the round's commits build on `reviewed` before it sets a title, not after.
+- A skip or a notice is a comment of its own: Qodo's review comment on PR #32 carries the skip's words under its heading, and stays the review comment. Qodo's other `<!-- qodo:… -->` notices are left out of a round. This also corrects the records of check 7 and Q4 above: both of Qodo's answers on PR #32 said the change was judged trivial and wasn't reviewed.
+- From our agents' review (below): an empty `replies.json` or `reviewers.json` fails the try; an abandoned push is saved in a folder of its own; the records reach jq without their comment's body; a refused push is recognized by GitHub's phrase, not the word `workflow`; the draft's last line says to remove `needs-help` too; and exit 6 of a review run puts its reviewers' rows, marked `superseded`, in the stop comment.
+- The checks print as `ok 10` to `ok 14`; check 7 is the runner spec's check 15.
+
+**Acceptance checks:**
+1. to 5. Pass: `ok 10` to `ok 14` in `scripts/test/agent-run.test.sh`, in `npm run check` (exit 0, 2026-12-01, 16 min 45 s), both on the machine and in the suite's second pass inside a real `bwrap`, and in the pre-commit hook of every commit that touched `scripts/`.
+6. `npm run check` exits 0 in the builder's checkout (above). CI on the PR's last head and the PR's diff: see "On the PR" below.
+7. Pass (2026-12-01): in a scratch clone of `main` (ddc896c) with one commit adding 0010's fixture as `scripts/sum.sh`, the review run's call as the runner makes it (`env -u GH_TOKEN … -u VALKEY_URL GIT_ALLOW_PROTOCOL=file XDG_STATE_HOME=<scratch> bash scripts/agent-review.sh`, from the clone, with the user's own `HOME`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME`) exited 0 in 1 min 54 s. All five finished (codex gpt-6.1-sol 61 s, claude 41 s, glm-5.3 112 s, kimi-k3.1-pro 75 s, deepseek-v4-pro 18 s), and every report names the `[ $total > 100 ]` bug on line 7 of `scripts/sum.sh`. No GitHub call.
+
+**The agents' review** (`main`'s `scripts/agent-review.sh`, exit 0, on 4fcd71e): all five finished. Codex (gpt-6.1-sol) 3 findings, Claude Code 6, opencode glm-5.3 3, kimi-k3.1-pro 3, deepseek-v4-pro 1. Kept 10, answered 5, dropped 1:
+- **An empty `replies.json` or `reviewers.json` passed the checks** (Codex 1, Claude 1): kept. jq runs no filter on a file with no value, so the validation printed nothing. Fixed: exactly one JSON value first; two new bad-output cases in check 11.
+- **An abandoned push's saved work could be overwritten** later in the same run (Codex 2, Claude 2): kept. Fixed: `abandoned-<round id>/` in the run's folder; check 13 checks the folder the comment names.
+- **A report's whole body on jq's command line** (Codex 3): kept. A report under 60,000 characters can be over Linux's 128 KiB per argument (CJK text), and every later run would fail there. Fixed: the records passed that way drop the body.
+- **A refusal matched by the word `workflow`** (Claude 5): kept. A branch named `…-workflow-…` would read any failed push as a refusal. Fixed: `refusing to allow .*workflow`, in the build's two places too.
+- **The draft's last line didn't say to remove `needs-help`** (kimi 1): kept. With the label still there, the runner never goes on. Fixed in `DRAFT_LAST_LINE`.
+- **Exit 6's reviewer rows were lost** (kimi 2): kept. Fixed: status rows marked `superseded` in the stop comment; a case in check 11.
+- **The tests' `quiet` passed on a crash** (kimi 3): kept. Fixed: it also needs exit 0.
+- **"Counts toward the new 4"** in check 4 (glm 3): kept, fixed to "the 5 after it".
+- **A merge of `main` that brings a workflow change** would make the round's push refused (Claude 3): answered, as a known gap in the runner's spec: not probed (it needs a workflow change on `main`), and the result is a stop for help that says the push changes a workflow; the user merges `main` by hand.
+- **`merge=union` covers the whole of both `reviewers.md` files**, the candidate models list included (Claude 4, glm 2): answered: the user's decision (Q9), which named that case; a line changed on both sides shows in the PR's diff, and a duplicated model makes the review script fail its setup, a stop for help, not a silent change.
+- **Exit 1, then exit 3, loses run 1's rows** (Claude 6): answered: both runs review the same `HEAD` against the same `origin/main` (no fetch between them), so a run that started reviewers can't be followed by "nothing to review".
+- **`/agentic_review` with text after it counts as a request** (deepseek 1): answered: that's ticket 0012's definition ("alone or followed by white space": options count, and Qodo answers them), which this ticket uses.
+- **The activity list covers only a day without `time_period`** (glm 1): dropped. Probed 2026-12-01 (`gh api …/activity?ref=0008-ready-before-blockers`, read-only): it lists that branch's entries from 2026-11-25 without the parameter.
+
+**Rules, skills, and reviewers' context:** nothing to change in the rules. One suggestion for the user, as a backlog item rather than in this PR: the scripts' tests now take about 15 minutes in `npm run check` and in the pre-commit hook of any commit that touches `scripts/`, since `agent-run.test.sh` runs the whole scripts suite a second time inside a real `bwrap`. Running only part 1's cases in that second pass, or the review step's cases in parallel, would bring it back to a few minutes.

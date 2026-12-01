@@ -331,7 +331,7 @@ env | sort >"$STUB_T/calls/review-$n.env"
 git rev-parse HEAD >"$STUB_T/calls/review-$n.head"
 code=$(sed -n "${n}p" "$STUB_T/review.codes" 2>/dev/null)
 code=${code:-0}
-if [ "$code" = 0 ] || [ "$code" = 1 ]; then
+if [ "$code" = 0 ] || [ "$code" = 1 ] || [ "$code" = 6 ]; then
   run=$XDG_STATE_HOME/agent-review/20261130T120000Z-$n
   mkdir -p "$run"
   status=finished
@@ -1400,8 +1400,8 @@ seq_count() { grep -c -- "$1" "$T/calls/seq" || true; }
 # posted <first line>: how many comments the runner posted whose first line is exactly that.
 posted() { awk -v t="$1" '$1 == "comment" { sub(/^comment [0-9]+ /, ""); if ($0 == t) n++ } END { print n + 0 }' "$T/calls/seq"; }
 helped() { grep -q '^labeled 9 needs-help' "$T/calls/seq"; }
-# quiet: no review run, no agent, no comment, no label.
-quiet() { [ "$(review_calls)/$(claude_calls)/$(seq_count '^comment\|^labeled')" = 0/0/0 ]; }
+# quiet: the run exited 0, with no review run, no agent, no comment, and no label.
+quiet() { [ "$rc/$(review_calls)/$(claude_calls)/$(seq_count '^comment\|^labeled')" = 0/0/0/0 ]; }
 # The body of the newest comment by the runner whose first line is $1.
 body_of() { jq -r --arg t "$1" '[.[] | select(.user.login == "jd-cookie-agent[bot]" and (.body | split("\n")[0]) == $t)] | last | .body' "$T/gh/comments.json"; }
 # The decoded marker of that comment.
@@ -1807,6 +1807,12 @@ ci_green "$H"
 echo 4 >"$T/review.codes"
 run_runner
 expect "review exit 4: needs-help with its output, no claude call" bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && [ ! -e '$T/calls/claude.count' ] && jq -r '.[-1].body' '$T/gh/comments.json' | grep -q STUB-OUTPUT-4"
+# 6 after the reviewers started: needs-help, with their status rows marked superseded.
+review_setup
+ci_green "$H"
+echo 6 >"$T/review.codes"
+run_runner
+expect "review exit 6: needs-help with superseded rows" bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && jq -r '.[-1].body' '$T/gh/comments.json' | grep -q '^| 1 | codex | model-codex | superseded | 3s |\$'"
 # A 60,000-character report reaches the prompt as its last 40,000; the run folder keeps it whole.
 review_setup
 ci_green "$H"
@@ -1827,6 +1833,8 @@ bad_case() { # bad_case <name> <shell run after the good files>
   expect "bad output ($1): try 1 fails, try 2 runs" bash -c "[ \"\$(cat '$T/calls/claude.count')\" = 2 ] && grep -q 'try 2 of 3' '$T/calls/claude-2.prompt'"
 }
 bad_case "replies not JSON" 'echo "{not json" >.agent/replies.json'
+bad_case "an empty replies.json" ': >.agent/replies.json'
+bad_case "an empty reviewers.json" 'printf "  \n" >.agent/reviewers.json'
 bad_case "replies naming another comment" 'jq ". + [{comment_id: 1, body: \"x\"}]" .agent/replies.json >.agent/r && mv .agent/r .agent/replies.json'
 bad_case "replies naming one twice" 'jq ". + [.[0]]" .agent/replies.json >.agent/r && mv .agent/r .agent/replies.json'
 bad_case "replies leaving one out" 'jq ".[1:]" .agent/replies.json >.agent/r && mv .agent/r .agent/replies.json'
@@ -2145,7 +2153,9 @@ reset_calls
 run_runner
 expect "a moved branch: not pushed" [ "$(branch_head)" = "$H2" ]
 expect "a moved branch: one abandoned comment" [ "$(abandoned_count)" -eq 1 ]
-expect "a moved branch: the bundle is saved" bash -c "ls '$T'/state/jd-cookie-agent/runs/*/commits.bundle >/dev/null 2>&1 && grep -q 'commits.bundle' <<<\"\$(jq -r '.[] | select(.body | contains(\"push was abandoned\")) | .body' '$T/gh/comments.json')\""
+# shellcheck disable=SC2016 # the backticks are Markdown's, in the comment's text
+dir=$(jq -r '.[] | select(.body | contains("push was abandoned")) | .body' "$T/gh/comments.json" | sed -n 's/.*saved in `\([^`]*\)`.*/\1/p')
+expect "a moved branch: saved in a folder of its own, which the comment names" bash -c "case '$dir' in */abandoned-*) [ -f '$dir/commits.bundle' ] ;; *) false ;; esac"
 expect "a moved branch: a round with round 1's comments again" grep -q QODO-ROUND-1-COMMENT "$T/calls/claude-1.prompt"
 expect "a moved branch: round 1's report is not on the branch" grep -q 'Round 1 (comment [0-9]*, [0-9TZ:-]*): its commits are not on the branch' "$T/calls/claude-1.prompt"
 later 60

@@ -47,7 +47,7 @@ REASON_MAX=5000
 # extended regular expressions, matched against the last 20 lines of its output).
 LIMIT_PATTERNS=('usage limit reached' 'hit your limit' 'limit reached.*resets')
 # The last line of a stop's text, before its output: a draft PR's, and an open PR's comment's.
-DRAFT_LAST_LINE='Fix what is needed by hand, then mark this PR ready for review.'
+DRAFT_LAST_LINE='Fix what is needed by hand, then remove the needs-help label and mark this PR ready for review.'
 PR_LAST_LINE='Fix what is needed by hand, then remove the needs-help label to let the runner go on. Removing it resets the round count.'
 
 # The review step (see "Review step" in docs/features/0007-agent-runner.md).
@@ -516,7 +516,9 @@ round_files_ok() {
     echo ".agent/replies.json has $size bytes: keep it at most $REPLIES_MAX. Make the replies shorter: the details belong in round.md." >"$out"
     return 1
   fi
-  if ! msg=$(jq -r --slurpfile ids "$run/inline-ids.json" '
+  if [ "$(jq -s length "$agent_files/replies.json" 2>/dev/null)" != 1 ]; then
+    msg="it must hold exactly one JSON value, an array"
+  elif ! msg=$(jq -r --slurpfile ids "$run/inline-ids.json" '
       if type != "array" then "it must be a JSON array"
       elif any(.[]; type != "object" or (.comment_id | type) != "number" or (.body | type) != "string" or (.body | test("\\S") | not))
         then "each entry must be an object with a numeric comment_id and a non-empty body"
@@ -534,7 +536,9 @@ round_files_ok() {
       echo "The agent didn't write .agent/reviewers.json, with one object per reviewer in each review run's summary." >"$out"
       return 1
     fi
-    if ! msg=$(jq -r --slurpfile exp "$run/summaries.json" '
+    if [ "$(jq -s length "$agent_files/reviewers.json" 2>/dev/null)" != 1 ]; then
+      msg="it must hold exactly one JSON value, an array"
+    elif ! msg=$(jq -r --slurpfile exp "$run/summaries.json" '
         def count: type == "number" and . >= 0 and . == floor;
         $exp[0] as $e
         | if type != "array" or any(.[]; type != "object") then "it must be a JSON array of objects"
@@ -601,7 +605,7 @@ stop_for_help() {
       log "pushed the work so far to $branch"
     else
       printf '%s\n' "$out"
-      if grep -qi 'workflow' <<<"$out"; then
+      if grep -qiE 'refusing to allow .*workflow' <<<"$out"; then
         pushed_note="GitHub refused the push, because the branch changes a workflow. The branch on GitHub has only what was there before."
       else
         pushed_note="The push failed, so the branch on GitHub has only what was there before."
@@ -630,9 +634,11 @@ stop_for_help() {
 
 # Saves the clone's work in the run folder, for the user to restore: base.txt, and
 # commits.bundle and uncommitted.patch when there's something to save. Sets work_base (empty if
-# HEAD shares no commit with origin) and work_saved (the files' names). $1 is the branch.
+# HEAD shares no commit with origin) and work_saved (the files' names). $1 is the branch, and $2
+# the folder (the run's folder by default).
 save_work() {
-  local branch=$1
+  local branch=$1 run=${2:-$run}
+  mkdir -p "$run"
   work_saved=()
   # The newest commit both HEAD and origin's branch have, so the bundle (if any) and the patch
   # rebuild HEAD exactly, even if origin's branch moved on while HEAD stayed behind.
@@ -866,7 +872,7 @@ The work so far is on this branch.")"
   local push_out
   if ! push_out=$(push_branch "$ticket"); then
     printf '%s\n' "$push_out"
-    if grep -qi 'workflow' <<<"$push_out"; then
+    if grep -qiE 'refusing to allow .*workflow' <<<"$push_out"; then
       stop_for_help "$ticket" "$(reason_file "This ticket changes a workflow, which the runner's App can't push.")" "" refused
     fi
     fail "the push failed"
@@ -1013,7 +1019,9 @@ load_records() {
     | reverse' "$gh_dir/marked.json" >"$gh_dir/reports.json"
 }
 # The last finished round's report, as JSON, or nothing.
-last_finished() { jq -c 'map(select(.on_branch and (.abandoned | not))) | first // empty' "$gh_dir/reports.json"; }
+# Without its body: the record is passed to jq on a command line, and a report's body can be
+# bigger than one argument may be (60,000 characters of CJK text is about 180 KB).
+last_finished() { jq -c 'map(select(.on_branch and (.abandoned | not))) | first // empty | del(.body)' "$gh_dir/reports.json"; }
 # Whether a finished round's agents reviewed the commit $1.
 agent_reviewed() {
   jq -e --arg h "$1" 'any(.[]; .on_branch and (.abandoned | not) and .m.agents == $h)' "$gh_dir/reports.json" >/dev/null
@@ -1180,10 +1188,12 @@ abandon_push() {
   round=$(jq -r .m.round <<<"$r")
   rid=$(jq -r .m.id <<<"$r")
   if has_commit "$pushed"; then
+    # A folder of its own: a later stop or dropped round in this run saves to the run's folder.
+    local dir=$run/abandoned-$rid
     git_c switch -q -f --detach "$pushed"
-    save_work "$branch"
+    save_work "$branch" "$dir"
     git_c switch -q -f -C "$branch" "origin/$branch"
-    saved=" Its commits are saved in \`$run\` (\`base.txt\` and \`commits.bundle\`: check out the commit in \`base.txt\`, then \`git fetch <run folder>/commits.bundle HEAD\` and \`git checkout FETCH_HEAD\`)."
+    saved=" Its commits are saved in \`$dir\` (\`base.txt\` and \`commits.bundle\`: check out the commit in \`base.txt\`, then \`git fetch <run folder>/commits.bundle HEAD\` and \`git checkout FETCH_HEAD\`)."
   fi
   log "abandoning round $round's push: $why"
   post_marked "Agent round $round's push was abandoned. $why$saved" "$(jq -n --argjson r "$rid" '{abandoned: $r}')" >/dev/null ||
@@ -1246,7 +1256,7 @@ push_round() {
     exit 0
   fi
   git_c switch -q -f -C "$branch" "$commit"
-  if grep -qi 'workflow' <<<"$out"; then
+  if grep -qiE 'refusing to allow .*workflow' <<<"$out"; then
     stop_on_pr "$lease" "$(reason_file "GitHub refused round $round's push: it changes a workflow, which the runner's App can't push.")" "" refused
   fi
   age=$(( $(epoch "$now") - $(epoch "$created") ))
@@ -1339,7 +1349,7 @@ finish_last_run() {
 
   # The push of the newest report, if a run died (or was held) before it.
   local r
-  r=$(jq -c 'first // empty' "$gh_dir/reports.json")
+  r=$(jq -c 'first // empty | del(.body)' "$gh_dir/reports.json")
   if [ -n "$r" ] && [ "$(jq -r .abandoned <<<"$r")" = false ]; then
     pushed=$(jq -r .m.pushed <<<"$r")
     if ! on_branch "$pushed"; then
@@ -1528,7 +1538,15 @@ review_run() {
       130 | 143)
         fail "the review run was interrupted (exit $rc): the next run runs a new round" ;;
       *)
-        stop_on_pr "$head" "$(reason_file "The review run exited $rc, which isn't the agent's to fix: see its output.")" "$run/review-$k.out" ;;
+        # Exit 6 after the reviewers started gets status-only rows, marked superseded (0010's
+        # table), for a later round that commits to add.
+        local rows=
+        if [ "$rc" -eq 6 ] && [ -n "$folder" ] && [ -f "$folder/summary.md" ]; then
+          summary_rows "$k" "$rc" "$folder/summary.md" | jq -rs '"| Run | Reviewer | Model | Status | Time |", "|---|---|---|---|---|",
+            (.[] | "| \(.attempt) | \(.reviewer) | \(.model) | superseded | \(.time) |")' >"$run/stop-rows.md"
+          rows=$run/stop-rows.md
+        fi
+        stop_on_pr "$head" "$(reason_file "The review run exited $rc, which isn't the agent's to fix: see its output.")" "$run/review-$k.out" "" "$rows" ;;
     esac
   done
 }
