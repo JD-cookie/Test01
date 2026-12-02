@@ -105,3 +105,5 @@ One row per reviewer per round. **Kept** findings were fixed in the doc or turne
 | 2026-11-30 | The runner reviews its PRs with our agents | 6 | Claude Code | default | 2 | 0 | 0 |
 | 2026-12-02 | The runner asks Qodo to review its PRs | 1 | Codex | gpt-6.1-sol | 5 | 0 | 0 |
 | 2026-12-02 | The runner asks Qodo to review its PRs | 1 | opencode | ollama-cloud/deepseek-v4-pro | 3 | 0 | 0 |
+| 2026-12-02 | The runner asks Qodo to review its PRs | 2 | Codex | gpt-6.1-sol | 1 | 0 | 0 |
+| 2026-12-02 | The runner asks Qodo to review its PRs | 2 | opencode | ollama-cloud/deepseek-v4-pro | 1 | 0 | 0 |
