@@ -4,7 +4,7 @@ The `next-ticket` skill (step 3) runs `scripts/agent-review.sh` before each PR o
 
 ## How to fill it in
 
-One row per reviewer per run, written once after the last attempt for a PR, in one commit before the PR opens.
+One row per reviewer per run, written once after the last attempt for a PR, in one commit before the PR opens. The runner's review rounds are the exception: a round's rows go in the first commit that fixes a finding after its run (that round's, or a later round's of the same PR), and stay in the round's `Agent round N` comment until then; a run retried after exit 1 gets its own rows, so two runs on one head are two sets of rows with the same Date, PR, and Head. (The `attempt` in the round's `reviewers.json` is only for the runner's checks, and isn't a column.)
 
 - **Which runs get rows:** a run that exited 0 gets each reviewer's status and, for those that finished, its counts. One that exited 1 (none finished) gets each reviewer's status only. One that exited 6 after starting the reviewers gets each reviewer's status only, marked `superseded`, since its findings are about an older head (the run after it counts). Exits 2, 3, 5, and 7 started no reviewer, and get no rows, and neither does exit 4, which stops for the user, nor an exit 6 before any reviewer started.
 - **PR:** its number, or the branch's name before the PR exists.
@@ -32,3 +32,8 @@ A reviewer that didn't finish gets its status and no counts (leave them empty).
 | 2026-11-30 | 0012-qodo-once-per-pr | 2eed48a | opencode-glm-5.3 | ollama-cloud/glm-5.3 | finished | 2 | 0 | 0 | 2 |
 | 2026-11-30 | 0012-qodo-once-per-pr | 2eed48a | opencode-kimi-k3.1-pro | ollama-cloud/kimi-k3.1-pro | finished | 2 | 0 | 0 | 1 |
 | 2026-11-30 | 0012-qodo-once-per-pr | 2eed48a | opencode-deepseek-v4-pro | ollama-cloud/deepseek-v4-pro | finished | 1 | 0 | 0 | 1 |
+| 2026-12-01 | 0013-agent-review-rounds | 4fcd71e | codex | gpt-6.1-sol | finished | 3 | 0 | 0 | 1 |
+| 2026-12-01 | 0013-agent-review-rounds | 4fcd71e | claude | default | finished | 3 | 3 | 0 | 1 |
+| 2026-12-01 | 0013-agent-review-rounds | 4fcd71e | opencode-glm-5.3 | ollama-cloud/glm-5.3 | finished | 1 | 1 | 1 | 1 |
+| 2026-12-01 | 0013-agent-review-rounds | 4fcd71e | opencode-kimi-k3.1-pro | ollama-cloud/kimi-k3.1-pro | finished | 3 | 0 | 0 | 3 |
+| 2026-12-01 | 0013-agent-review-rounds | 4fcd71e | opencode-deepseek-v4-pro | ollama-cloud/deepseek-v4-pro | finished | 0 | 1 | 0 | 0 |
