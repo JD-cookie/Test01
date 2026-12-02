@@ -30,8 +30,8 @@ What doesn't change: 0012's rules (at most two requests per PR, the second only 
 
 ## Concepts
 
-- **Counted request:** a request (0012's: an issue comment whose body, after any leading white space, starts with `/agentic_review`, alone or followed by white space) by the repo owner or by the App, on the PR now, or named by a Qodo record (so a request deleted after it was recorded still counts). Other logins' requests aren't counted (Q5).
-- **Qodo record:** a comment the runner posts once the newest counted request is no longer pending (step 2), saying what Qodo did with it, with the marker `qodo=<request id> head=<sha> result=<review|skip|none> answer=<comment id>`. `head` is the PR's head when the request was made (the `after` of the newest push entry in the branch's activity list at or before the request's `created_at`, as step 2 already finds it), or `null` if there's none. `answer` is Qodo's comment that answered it, or `null`. One record per request: a run that finds one for the request posts none.
+- **Counted request:** a request (0012's: an issue comment whose body, after any leading white space, starts with `/agentic_review`, alone or followed by white space) by the repo owner or by the App, on the PR now, or named by a Qodo record (so a request deleted after it was recorded still counts, at the time its record gives). Other logins' requests aren't counted (Q5).
+- **Qodo record:** a comment the runner posts once the newest counted request is no longer pending (step 2, or the hold before a push), saying what Qodo did with it, with the marker `qodo=<request id> at=<the request's created_at> head=<sha> result=<review|skip|none> answer=<comment id>`. `head` is the PR's head when the request was made (the `after` of the newest push entry in the branch's activity list at or before the request's `created_at`, as step 2 already finds it), or `null` if there's none. `answer` is Qodo's comment that answered it, or `null`. One record per request: a run that finds one for the request posts none.
 - **The reviewed commit:** the `head` of a record whose `result` is `review`. It's taken from the record, never from Qodo's comment: Qodo rewrites its review comment's commit marker on every push, without a request (on PR #33, the push of b38525e at 10:02:32Z, and its review comment, 7306946128, edited at 10:02:53Z to name b38525e, with the same three findings; again at the merge, 06:48:50Z, edited 06:49:15Z), so the live marker names the newest head, not what Qodo reviewed when asked.
 - **Ready for Qodo:** CI done and green on the head (step 2's rule); the head agent-reviewed, and nothing new for a round (step 4); and the branch up to date with `main` (`git merge-base --is-ancestor origin/main HEAD`, after a fetch). These are 0012's conditions, with "our agents' review done" meaning the rounds have nothing left.
 
@@ -50,7 +50,7 @@ Changes to the runner's spec, "Review step", and "The runner's records". Every o
 ### The runner's records
 
 Add two records to the list:
-- **A Qodo record** (see "Concepts"): `qodo=<request id> head=<sha|null> result=<review|skip|none> answer=<id|null>`. Its text, with `<request>` the request's link (`https://github.com/<owner>/<repo>/pull/<n>#issuecomment-<id>`), `<answer>` the answer's link, and `<sha>` the full sha:
+- **A Qodo record** (see "Concepts"): `qodo=<request id> at=<time> head=<sha|null> result=<review|skip|none> answer=<id|null>`. Its text, with `<request>` the request's link (`https://github.com/<owner>/<repo>/pull/<n>#issuecomment-<id>`), `<answer>` the answer's link, and `<sha>` the full sha:
   - `review`: `Qodo reviewed <sha> for the request <request>: <answer>.`
   - `skip`: `Qodo didn't review <sha> for the request <request>: it skipped or posted a notice, <answer>.` (`<sha>` is `head`, or `the PR` if `head` is `null`.)
   - `none`: `Qodo didn't answer the request <request> within 60 minutes.`
@@ -58,30 +58,30 @@ Add two records to the list:
 
 The App's request itself has no marker: its body is exactly `/agentic_review`, as 0012 posts it, so Qodo reads it as a plain request. The runner finds its own requests like any request, from the PR's comments.
 
-### Step 2: record the newest request once it settles
+### Steps 1 and 2: record the newest request once it settles
 
-After step 2 finds no request pending, and before CI's wait, the run looks at the newest counted request on the PR (by `created_at`, then id). If there is one, and no Qodo record names it, the run posts its record. Its `result`, from the same read as step 2's:
+Whenever a run finds no request pending, the first time it does in that run, it looks at the newest counted request on the PR (by `created_at`, then id). If there is one, and no Qodo record names it, it posts its record, before anything else. That's in step 2, after it finds no request pending and before CI's wait, and in the hold before every push (`hold_if_pending`: step 1's push, a stop's, and a round's), after it finds none pending and before the push: Qodo rewrites its review comment's marker on a push (see "Concepts"), so the answer has to be recorded before the run's own push moves it. Its `result`, from the same read that found no request pending:
 1. **`skip`,** if a skip or a notice by Qodo (step 2's: a comment of its own) was created at or after the request's `created_at`: `answer` is the earliest such comment.
 2. **`review`,** if Qodo's review comment, with `updated_at` at or after the request's `created_at`, has the marker naming `head` (step 2's rule for a result): `answer` is that comment. Settled or not: a request no longer pending with such a comment either settled by it, or ran out its 60 minutes while Qodo kept editing it.
 3. **`none`,** otherwise (60 minutes with no result, or `head` is `null`), with `answer` `null`.
 
-If the post fails, the run exits 1, and the next run tries again. A request that's pending gets no record yet: step 2 exits, as today. Only the newest counted request gets a record: an older one with none (two requests before Qodo answered the first, 0013's known gap) is still counted, and nothing else.
+If the post fails, the run exits 1 without pushing, and the next run tries again. A request that's pending gets no record yet: step 2, or the hold, exits, as today. Only the newest counted request gets a record: an older one with none (two requests before Qodo answered the first, 0013's known gap) is still counted, and nothing else.
 
-### Step 4: the Qodo step replaces "post Ready"
+### Steps 4 and 10: the Qodo step replaces "post Ready"
 
-Where step 4 finds no reason for a round, and step 10 finds that the round changed nothing, the run posts `Ready for review by the user.` if CI is green. Both now run **the Qodo step** (below) instead, when CI is green. Red CI still stops for help, as today.
+Today, where step 4 finds no reason for a round, and where step 10 finds that the round changed nothing, the run posts `Ready for review by the user.` if CI is green. Now step 4 runs **the Qodo step** (below) there instead, when CI is green. Red CI still stops for help, as today.
 
-Step 4 gets one more reason for a round: **the branch is behind `main` and the Qodo step would ask next.** So when no other reason holds and CI is green, step 4 runs the Qodo step's decision first (its parts 1 to 3, posting nothing but a record), and if the decision is "ask" and `origin/main` isn't an ancestor of the head, a round runs: its step 6 merges `main`, its step 7 runs the review run on the merged head (it isn't agent-reviewed), and it pushes the merge (Q2). The next run waits for CI on that head, finds it agent-reviewed, and asks. Otherwise step 4 carries out the decision.
+Step 4 gets one more reason for a round: **the branch is behind `main` and the Qodo step would ask next.** So when no other reason holds and CI is green, step 4 runs the Qodo step's decision first (its parts 1 to 3, which post nothing), and if the decision is "ask" and `origin/main` isn't an ancestor of the head, a round runs: its step 6 merges `main`, its step 7 runs the review run on the merged head (it isn't agent-reviewed), and it pushes the merge (Q2). The next run waits for CI on that head, finds it agent-reviewed, and asks. Otherwise step 4 carries out the decision.
 
-In step 10, when the round changed nothing and CI is green, the run runs the Qodo step whole. If it decides "ask" and the branch is behind `main` (`main` moved during the round), the run exits: the next run's step 4 runs the round.
+In step 10, when the round changed nothing and CI is green, the run logs `round N changed nothing: the next run decides` and exits, posting nothing more. A round can take an hour, and comments can come during it (Qodo adds a finding in a second pass, the owner comments): the next run's step 3 collects what came after this round's `cutoff`, and its step 4 either runs a round for it or, with nothing new, runs the Qodo step on a read that has seen everything. Red CI, and CI not done or changed during the round, stay as they are.
 
 ### Step 5: the round count starts again at each counted request
 
-Count the `Agent round N started` comments created at or after the newest of: the newest `unlabeled` event for `needs-help`, and the `created_at` of the newest counted request on the PR (Q3). N is that count plus one, so the first round after a request is round 1 again. A request by another login doesn't reset it. The limit stays `ROUND_LIMIT` (5). So a PR goes at most 5 rounds before the first request, 5 after it, and 5 after the second, before it stops for help; the owner can reset it again by removing `needs-help`, as today.
+Count the `Agent round N started` comments created at or after the newest of: the newest `unlabeled` event for `needs-help`, and the time of the newest counted request (its `created_at` on the PR, or its record's `at` for one deleted since) (Q3). N is that count plus one, so the first round after a request is round 1 again. A request by another login doesn't reset it. The limit stays `ROUND_LIMIT` (5). So a PR goes at most 5 rounds before the first request, 5 after it, and 5 after the second, before it stops for help; the owner can reset it again by removing `needs-help`, as today.
 
 ### The Qodo step
 
-1. **Read and settle.** Read the PR's comments and the branch's activity again, with GitHub's time. If the newest counted request is pending (step 2's rule), log `a Qodo request is pending` and exit. If it has no record, post one (as in step 2).
+1. **Settled.** The Qodo step uses step 2's read, the one step 3 collected from. Step 2 found no request pending, and recorded the newest counted request if it had no record.
 2. **Count** the counted requests: those on the PR by the owner or the App, plus those named by a Qodo record and no longer on the PR. Log each other login's request, as step 2 does.
 3. **Decide:**
    - **None:** ask.
@@ -89,7 +89,7 @@ Count the `Agent round N started` comments created at or after the newest of: th
    - **One, whose record is `skip` or `none`:** ready (Q4). Never asked again.
    - **Two or more:** ready. Never a third request (`QODO_REQUESTS`, 2).
 4. **Ask:**
-   - `git fetch`. If `origin/main` isn't an ancestor of `HEAD`: in step 4, that's the round reason above; in step 10, exit.
+   - `git fetch`. If `origin/main` isn't an ancestor of `HEAD`, that's step 4's round reason above.
    - With a new token, read the PR again: if it isn't open, is a draft, has `needs-help`, or its head isn't the clone's `HEAD`, exit: the next run decides on the PR as it is.
    - Count again, from a new read of the comments, right before posting. If the count changed (someone asked meanwhile), exit: the next run's step 2 waits for that request.
    - Post one comment, with the body exactly `/agentic_review`: `gh api -X POST repos/<owner>/<repo>/issues/<n>/comments -f body=/agentic_review`. Log `asked Qodo to review <sha>: request <id>`, and exit. If the call fails, exit 1: the next run counts the requests from the PR again, so a request that was posted anyway, and only its answer was lost, is counted, and one that wasn't is posted again.
@@ -97,7 +97,7 @@ Count the `Agent round N started` comments created at or after the newest of: th
 5. **Ready:** post `Ready for review by the user.`, once per head commit, as today, followed by a blank line and one Qodo line, from the newest counted request's record:
    - `review`, and the second-request test exits 1: `Qodo reviewed <sha> (<answer>), and the rounds since have handled its findings.`
    - `review`, with two or more requests, and the test exits 0: `Qodo's last review was of <sha> (<answer>). Code outside docs/ changed after it, and Qodo isn't asked a third time.`
-   - `review`, and the test exits 2: `Qodo's last review was of <sha> (<answer>).`
+   - `review`, and the test exits 2: `Qodo's last review was of <sha> (<answer>).` Here the test only picks the line: with two or more requests, step 3 decided "ready" without it, and nothing more is asked, so a failed test doesn't stop for help. With one request, step 3 already ran it, and a failure stopped there.
    - `skip`: `Qodo didn't review: it skipped or posted a notice for the request <request> (<answer>). Merging without Qodo's review is your call.`
    - `none`: `Qodo didn't answer the request <request> within 60 minutes. Merging without Qodo's review is your call.`
 
@@ -105,7 +105,7 @@ Count the `Agent round N started` comments created at or after the newest of: th
 
 ### The second-request test
 
-0012's test, as `next-ticket` step 4 has it, run by the runner in its clone at the PR's head (step 0 checked it out; in step 10's path nothing was pushed, so `HEAD` is still the head), with `r` the record's `head`: `git cat-file -e "$r^{commit}"`, then `base=$(git merge-base HEAD origin/main)`, `git merge-tree --write-tree --no-messages --name-only "$r" "$base"` (exit 0 or 1, or the test fails), a conflict in any path outside `docs/` (quoted or not) asks, and otherwise `git diff --quiet "$tree" HEAD -- . ':!docs/'` decides: a difference asks (exit 0), none doesn't (exit 1), and any other failure is exit 2. What a merge of `main` brings doesn't count: it was reviewed in its own PRs. Git 2.38 or later, which `check` already needs for 0010's script.
+0012's test, as `next-ticket` step 4 has it, run by the runner in its clone at the PR's head (step 0 checked it out, and the Qodo step runs only in step 4, before any merge), with `r` the record's `head`: `git cat-file -e "$r^{commit}"`, then `base=$(git merge-base HEAD origin/main)`, `git merge-tree --write-tree --no-messages --name-only "$r" "$base"` (exit 0 or 1, or the test fails), a conflict in any path outside `docs/` (quoted or not) asks, and otherwise `git diff --quiet "$tree" HEAD -- . ':!docs/'` decides: a difference asks (exit 0), none doesn't (exit 1), and any other failure is exit 2. What a merge of `main` brings doesn't count: it was reviewed in its own PRs. Git 2.38 or later, which `check` already needs for 0010's script.
 
 ## Security and configuration
 
@@ -118,7 +118,7 @@ Count the `Agent round N started` comments created at or after the newest of: th
   - The second-request test can't run: stop for help, as above.
   - GitHub can't be reached: exit 1, as everywhere in the runner.
 - **The project's rules:**
-  - Rule 1 (count before you check): a request is the attempt, and the comment on the PR is its record: the runner counts the requests from the PR, under the run's lock, with a read right before it posts, and posts only while fewer than two are counted. Rounds are counted on GitHub before they run, as today. A request the owner posts in the same second as the App's makes two: both count, and none follows.
+  - Rule 1 (count before you check): a request is the attempt, and the comment on the PR is its record: the runner counts the requests from the PR, under the run's lock, with a read right before it posts, and posts only while fewer than two are counted. Rounds are counted on GitHub before they run, as today. GitHub has no way to post a comment only if no other came first, so a request the owner posts in the seconds between the runner's last count and its post isn't seen: with none before, that makes two, and no more follow; with one before, three (see "Known gaps").
   - Rule 2: the records are PR comments, as today; no state in the process.
   - Rule 3: the runner's spec, `docs/devops.md`, and the `next-ticket` skill's note change in the same PR.
   - Rules 4 and 5: no versions, and no workflow changes.
@@ -127,6 +127,7 @@ Count the `Agent round N started` comments created at or after the newest of: th
   - A user push while a request is pending makes Qodo rewrite its review comment's marker to the new head (see "Concepts"), so the answer to the request may no longer name the head it was asked about: its record can then say `none` though Qodo reviewed. The user pushing during Qodo's review is rare; the runner itself holds its pushes.
   - A request deleted before it's recorded isn't counted, and one deleted while pending is withdrawn (0013's rule). Only the owner and the App can delete them.
   - Two requests before Qodo answers the first (the owner and the App in the same moments): only the newest gets a record. Both count, so no third follows.
+  - The owner's request posted in the seconds between the runner's last count and its own second request makes three requests: the runner never posts at two or more, but can't stop the owner's. The owner asking by hand while the runner works the PR is the owner's choice, and it shows on the PR.
   - Qodo's review of the first request isn't checked to name every commit since: like 0012, the test compares trees, so a fix Qodo didn't see is code outside `docs/` that changed, and asks.
 
 ## Tasks for the user
@@ -135,10 +136,10 @@ None. Qodo's "Allow GitHub bot reviews" (the runner's spec, "Setup", step 3) is 
 
 ## Implementation map
 
-- `scripts/agent-run.sh`: `QODO_REQUESTS`; in `JQ_LIB`, the counted requests and the Qodo record; a function that posts the record (step 2 and the Qodo step); the Qodo step (decide, ask, ready) where step 4 and `finish_round` call `post_ready` today; the second-request test; `post_ready` with the Qodo line; step 5's count with the request's time.
-- `scripts/test/agent-run.test.sh`: the checks below, with the gh stub's comment lists; the existing checks that expect `Ready for review by the user.` with no request first (10, 13, 14) get a settled request and its record, or now expect the request.
-- `docs/features/0007-agent-runner.md`: edited in place: the status line ("parts 1, 2, and 3 of 4"), "Summary", "Out of scope", "User-facing behavior" items 3 and 4, "The runner's records", the review step's steps 2, 4, 5, and 10, a new section "The Qodo step" with the test, "Security and configuration", the acceptance checks below as 16 to 20 (their tests in the list of checks the test file runs), and a Changes line.
-- `docs/devops.md`: "The runner" (the review rounds, and "After `Ready for review by the user.`": the user now merges or closes; Qodo was asked) and "Code review" ("Who asks": the runner asks for its own PRs), each with a Changes line.
+- `scripts/agent-run.sh`: `QODO_REQUESTS`; in `JQ_LIB`, the counted requests and the Qodo record; a function that posts the record (step 2, and `hold_if_pending` before each push); the Qodo step (decide, ask, ready) where step 4 calls `post_ready` today; `finish_round`'s green, nothing-changed path exits instead of calling `post_ready`; the second-request test; `post_ready` with the Qodo line; step 5's count with the request's time.
+- `scripts/test/agent-run.test.sh`: the checks below, with the gh stub's comment lists; every existing case that expects `Ready for review by the user.` (in checks 11, 13, and 14: the test's `posted 'Ready for review by the user.'` lines) gets a settled request and its record first, or now expects the request; a case where the round's own run posted it now expects it from the next run.
+- `docs/features/0007-agent-runner.md`: edited in place: the status line ("parts 1, 2, and 3 of 4"), "Summary", "Out of scope", "User-facing behavior" items 3 and 4, "The runner's records", the review step's steps 2, 4, 5, and 10, a new section "The Qodo step" with the test, "Security and configuration", the acceptance checks below as 16 to 20, the existing checks 11, 13, and 14 where they expect `Ready for review by the user.`, and a Changes line.
+- `docs/devops.md`: "The runner" (the review rounds, and "After `Ready for review by the user.`": the user now merges or closes; Qodo was asked) and "Code review", with a Changes line: "Who asks" (the runner asks for its own PRs, from "The runner"); "One review, or two at most" (for the runner's PRs, the reviewed commit is the one its Qodo record names, since Qodo rewrites its review comment's marker on every push; a session takes it from the ticket doc, as `next-ticket` step 4 says); "When Qodo doesn't review" (the runner says so in its Ready comment); and "Known gaps" (on the runner's PRs, another login's request isn't counted and doesn't hold the runner).
 - `.agents/skills/next-ticket/SKILL.md`, step 4's note: the runner asks on its own PRs, so a session doesn't.
 - `AGENTS.md`'s table: the runner's row ("… then takes the PR through review rounds with our agent reviewers, CI, and Qodo").
 - `docs/README.md`: the runner's row, "parts 1 to 3 of 4".
@@ -151,7 +152,7 @@ In `scripts/test/agent-run.test.sh`, against the gh stub and the bare `origin`, 
 1. **Asking** (check 16 in the runner's spec, `ok 16`):
    - With CI green on an agent-reviewed head, nothing new, no request, and the branch up to date with `main`: a run posts exactly one comment, as the App, whose body is exactly `/agentic_review`, and posts no `Ready for review by the user.` A second run, with the request 5 minutes old and no answer, posts nothing, pushes nothing, and runs no round.
    - The same, with `origin/main` one commit ahead of the head: the run posts no request, runs a round (the log names the reason `behind main`), calls the review stub on the merged head, and pushes the merge. The next run, with CI green on the merged head, posts the request.
-   - The same as the first, after a round whose agent stub changes nothing (step 10's path): the round's run posts the request.
+   - The same as the first, after a round whose agent stub changes nothing (step 10's path): the round's run posts `Agent round 1` and nothing more (no request, no Ready), and logs `changed nothing: the next run decides`; the next run posts the request. With Qodo's review comment edited during that round (a second pass with a new finding, `updated_at` after the round's `cutoff`), the next run runs a round with it instead, and posts no request and no Ready.
    - With only a request by another login (`stranger`), 5 minutes old: the run logs it, isn't held, and posts its own request.
    - With the gh stub failing the request's POST: the run exits 1; with the comment then on the PR (the post went through, its answer lost), the next run posts nothing more.
    - With an owner's request appearing between the count and the re-count (a stub hook): the run posts nothing and exits 0.
@@ -160,7 +161,8 @@ In `scripts/test/agent-run.test.sh`, against the gh stub and the bare `origin`, 
    - A skip comment ("judged trivial") after the request: the record says `skip`, no round runs for it, and the run posts `Ready for review by the user.` with the skip line; no second request, even after a code change and a later round.
    - No answer, with the request 61 minutes old: the record says `none`, and the Ready line says Qodo didn't answer within 60 minutes. No second request.
    - After a `review` record of commit A, Qodo's review comment edited to name a later head B (its self-edit on push): the record still names A, and the second-request test runs with A.
-   - The App's request deleted after its record: still counted; with one more counted request, no third is posted.
+   - A held push (step 1: a report whose push waited for the request), with the request then settled: the run posts the record, with `result` `review` and `head` the request's head, before it pushes (the gh stub's call log has the record's POST before the `git push`). The same for a stop's held push.
+   - The App's request deleted after its record: still counted; with one more counted request, no third is posted. Its record's `at` is the request's `created_at`, and step 5 counts rounds from it.
 3. **The second request** (check 18, `ok 18`), each with one `review` record of commit A and CI green on an agent-reviewed head B, up to date with `main`:
    - B changes `scripts/x.sh` after A: the run posts a second `/agentic_review`. After its answer, its record, and a round that changes nothing, the run posts `Ready for review by the user.`, and never a third request, even after another code change (then with the "Code outside docs/ changed after it" line).
    - B changes only `docs/x.md` after A: no request; `Ready for review by the user.` with the `Qodo reviewed A` line.
@@ -169,7 +171,7 @@ In `scripts/test/agent-run.test.sh`, against the gh stub and the bare `origin`, 
    - The record's `head` missing from the clone: the run stops for help with "Couldn't tell whether code changed after Qodo's review of A."
 4. **The round count** (check 19, `ok 19`): with 5 `Agent round N started` comments before the owner's request, and the request settled with a finding, the next run runs a round, numbered 1, not `needs-help`. With 5 rounds started after the request, the next run stops for help ("The review still has findings after 5 rounds."). The same 5 before a request by `stranger` stops for help.
 5. **Ready** (check 20, `ok 20`): with one `review` record and nothing new, `Ready for review by the user.` is posted once per head, with the `Qodo reviewed` line, and a later run on the same head posts nothing.
-6. `npm run check` exits 0 locally and in CI, and the diff updates the runner's spec (checks 16 to 20 there, and the changed 10, 13, 14), `docs/devops.md`, the `next-ticket` note, `AGENTS.md`'s row, and `docs/README.md`'s row.
+6. `npm run check` exits 0 locally and in CI, and the diff updates the runner's spec (checks 16 to 20 there, and the changed 11, 13, 14), `docs/devops.md`, the `next-ticket` note, `AGENTS.md`'s row, and `docs/README.md`'s row.
 
 There's no real request in this ticket's checks: a request costs a Qodo review, the App's request was probed on PR #32 (Q4 of 0013), and the timer's real run (part 4's check 3) is the first whole run, with Qodo, on a real PR.
 
@@ -191,6 +193,16 @@ Refined 2026-12-01/02 by Claude Code (claude-opus-5-5).
   9. Pass: who can trigger it, Qodo down or skipping, lost posts, the test failing, and the known gaps.
   10. Pass: Q1 to Q6 answered (below).
 - **Questions and answers** (2026-12-02, the user's "yes to all"): Q1, ready after Qodo → yes; Q2, behind `main` → one more round, then ask → yes; Q3, the round count starts again at each counted request → yes; Q4, no Qodo review → ready with a line, no `needs-help` → yes; Q5, other logins' requests not counted → yes; Q6, a Qodo record per request → yes. Before them (2026-12-01): Qodo stays the reviewer, and 0004 keeps waiting for the timer's real run → yes.
+- **Review round 1** (2026-12-02): Codex (gpt-6.1-sol) and opencode (ollama-cloud/deepseek-v4-pro).
+  - Restatements: both match (the user, and unattended runs; the runner asks Qodo itself by 0012's rules, records the answers, and posts ready after).
+  - Codex 1 (blocking): step 1's held push can be made before the answer is recorded, and Qodo then rewrites its marker, so a later record says `none`. Evidence: `scripts/agent-run.sh:1368` (`hold_if_pending`, then `push_round`), and this doc's own PR #33 fact. Done: fixed, the hold before every push records the answer first (steps 1 and 2; check 17).
+  - Codex 2 (blocking): the Qodo step after a round that changed nothing could see Qodo's or the owner's comments that came during the round, which no round handled, and still say the findings were handled. Evidence: `scripts/agent-run.sh:1562` (`collect "$since"` before the round), `:1053` (a finished round's cutoff releases a request). Done: fixed, step 10's nothing-changed path exits, and only step 4 runs the Qodo step, on the read step 3 collected from (check 16).
+  - Codex 3, opencode 2 (blocking): a deleted request still counts, but its record had no time for step 5's reset. Evidence: this doc's record fields and step 5. Done: fixed, the record has `at` (check 17).
+  - Codex 4 (blocking): the owner posting in the seconds between the runner's last count and its second request makes three, against "never a third". Evidence: the Qodo step's "Count again" and "Post", and rule 1's sentence. Done: fixed the claim: GitHub can't post conditionally, so it's a known gap (the runner never posts at two; the owner's own request is theirs).
+  - Codex 5 (minor, kept: it changes the build): `docs/devops.md`'s "Code review" still takes the reviewed commit from the live marker and counts strangers' requests. Evidence: `docs/devops.md:345`, `:347`. Done: the map lists those bullets.
+  - opencode 1 (blocking): check 11 also expects `Ready for review by the user.`, and check 10 doesn't. Evidence: `scripts/test/agent-run.test.sh:1869` (`markers: then Ready`, in check 11), and no such line in 1427–1717 (check 10). Done: fixed the map and check 6.
+  - opencode 3 (minor): the second-request test's exit 2 stops for help in "Decide" but only picks a line in "Ready". Done: the doc says why (with two requests nothing more is asked).
+  - Dropped: 0.
 
 ## Decisions made for this ticket
 
