@@ -93,3 +93,4 @@ A ticket's design doc is written in `backlog/` and moves to `tickets/` in the PR
 - 0008: Mark a blocked ticket `ready` before its blockers are built ([ticket](tickets/0008-ready-before-blockers.md))
 - 0010: Agent reviews of a PR on our subscriptions ([ticket](tickets/0010-agent-pr-reviews.md))
 - 0013: The runner reviews its PRs with our agents ([ticket](tickets/0013-agent-review-rounds.md))
+- 0014: The runner asks Qodo to review its PRs ([ticket](tickets/0014-agent-asks-qodo.md))

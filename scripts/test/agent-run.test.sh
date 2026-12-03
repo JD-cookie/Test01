@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for scripts/agent-run.sh and scripts/agent-token.sh: acceptance checks 1 to 6 and 10 to 14
-# of docs/features/0007-agent-runner.md (10 to 14 are the review step's).
+# Tests for scripts/agent-run.sh and scripts/agent-token.sh: acceptance checks 1 to 6, 10 to 14, and 16 to 20
+# of docs/features/0007-agent-runner.md (10 to 14 are the review step's, 16 to 20 its Qodo step's).
 #
 #   npm run test:scripts        (or: bash scripts/test/agent-run.test.sh)
 #
@@ -2942,6 +2942,39 @@ run_runner
 rm -f "$T/gh/after"
 expect "a request between the counts: nothing posted, exit 0" [ "$rc/$(app_requests)/$(seq_count '^comment')" = "0/0/0" ]
 expect "a request between the counts: it says so" grep -q 'someone asked Qodo meanwhile' "$T/out"
+# main moving between step 4's fetch and the ask's (the gh stub moves it at the ask's read of the
+# PR): nothing posted, exit 0; the next run merges main in a round.
+review_setup
+ci_green "$H"
+reviewed_round
+cat >"$T/main-move.sh" <<MOVE
+w=\$(mktemp -d)
+git clone -q "$T/origin.git" "\$w/m" && cd "\$w/m" && echo late >>src/late.txt && git add -A &&
+  git -c user.name=x -c user.email=x@example.invalid commit -q -m "feat(server): main moves late" && git push -q origin HEAD:main
+MOVE
+cat >"$T/gh/after" <<'HOOK'
+if [ "$method $path" = "GET $R/pulls/9" ]; then
+  n=$(( $(cat "$G/pr-reads" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$G/pr-reads"
+  [ "$n" -ne 2 ] || bash "$STUB_T/main-move.sh" >/dev/null 2>&1
+fi
+HOOK
+run_runner
+rm -f "$T/gh/after"
+expect "main moved before the ask: nothing posted, exit 0" [ "$rc/$(app_requests)/$(seq_count '^comment')" = "0/0/0" ]
+expect "main moved before the ask: it says so" grep -q 'main moved on: not asking Qodo' "$T/out"
+later 60
+reset_calls
+run_runner
+expect "main moved before the ask: the next run merges it in a round" grep -q 'a round is needed: the branch is behind main' "$T/out"
+# 5 rounds done, nothing new, and main ahead: the stop says why, not "still has findings".
+review_setup
+ci_green "$H"
+for n in 1 2 3 4; do started_of "$n" "$H" $((5000 - n)) >/dev/null; done
+reviewed_round
+main_commit src/main.txt "on main"
+run_runner
+expect "5 rounds and behind main: needs-help, saying so" \
+  bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && jq -r '.[-1].body' '$T/gh/comments.json' | grep -q '5 rounds are done, and the branch is behind main'"
 result 16 "the Qodo step asks"
 
 # ---- 17. Records ---------------------------------------------------------------------------
@@ -2994,6 +3027,19 @@ reset_calls
 run_runner
 expect "a skip: after a code change and a round, no second request, Ready on the new head" \
   [ "$(app_requests)/$(posted 'Ready for review by the user.')" = "1/1" ]
+# Qodo's review of the head, and a skip after it (another login's request, say): the record says
+# review.
+review_setup
+ci_green "$H"
+reviewed_round
+run_runner
+req=$(last_request)
+q=$(qodo_review "$H" 0)
+comment "$QODO" "Qodo did not complete this review — the change was judged trivial. SKIP-TEXT" 0 >/dev/null
+later 660
+reset_calls
+run_runner
+expect "a review, then a skip: the record says review" [ "$(marker_starting "Qodo reviewed" | jq -r '"\(.result) \(.answer)"')" = "review $q" ]
 # No answer, the request 61 minutes old: the record says none, and Ready with its line.
 review_setup
 ci_green "$H"

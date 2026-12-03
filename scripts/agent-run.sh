@@ -57,6 +57,7 @@ QODO_QUIET=600              # seconds Qodo's review comment must be unchanged to
 CI_WORKFLOWS='["CI", "PR title"]'  # the workflows CI waits for, as JSON
 QODO_LOGIN='qodo-code-review[bot]'
 QODO_REQUESTS=2             # requests for a Qodo review per PR (ticket 0012): never a third
+BEHIND_MAIN="the branch is behind main, and Qodo is asked next"  # step 4's round reason
 REPORT_MAX=60000            # a round's report, under GitHub's 65,536 characters
 MARKER_MAX=30000            # characters of a round's encoded marker
 REPLIES_MAX=20000           # bytes of the agent's .agent/replies.json
@@ -1090,7 +1091,8 @@ comment_link() { printf 'https://github.com/%s/%s/pull/%s#issuecomment-%s' "$OWN
 
 # Posts the Qodo record of the newest counted request, if no record names it yet: what Qodo did
 # with it, from the same read that found no request pending (call it only after qodo_pending
-# returned free). The record is added to $gh_dir/comments.json as posted, so the rest of the run
+# returned free). A review of the head it asked about wins over a skip or a notice: one can come
+# for another login's request, or for the account, after Qodo reviewed. The record is added to $gh_dir/comments.json as posted, so the rest of the run
 # reads it with that read. $1 is GitHub's time of the read.
 record_qodo() {
   local rec base text id
@@ -1106,8 +1108,8 @@ record_qodo() {
               and ((.body // "") | contains("<!-- https://github.com/" + $repo + "/commit/" + $at + " -->")))]
            | sort_by(.updated_at) | last) as $rev
         | {qodo: $r.id, at: $r.created_at, head: $at}
-          + if $skip != null then {result: "skip", answer: $skip.id}
-            elif $rev != null then {result: "review", answer: $rev.id}
+          + if $rev != null then {result: "review", answer: $rev.id}
+            elif $skip != null then {result: "skip", answer: $skip.id}
             else {result: "none", answer: null} end
       end' "$gh_dir/comments.json") || fail "couldn't read Qodo's requests"
   [ -n "$rec" ] || return 0
@@ -1654,7 +1656,7 @@ review_round() {
     if git_c merge-base --is-ancestor origin/main HEAD; then
       qodo_ask
     fi
-    reasons+=("the branch is behind main, and Qodo is asked next")
+    reasons+=("$BEHIND_MAIN")
   fi
   log "a round is needed: $(IFS=';'; echo "${reasons[*]}")"
 
@@ -1667,6 +1669,9 @@ review_round() {
   [[ -z $since_req || $removed > $since_req ]] || removed=$since_req
   started=$(jq --arg since "$removed" '[.[] | select(.m.round != null and .m.reviewed != null and .m.id == null and .created_at >= $since)] | length' "$gh_dir/marked.json")
   if [ "$started" -ge "$ROUND_LIMIT" ]; then
+    if [ "${#reasons[@]}" -eq 1 ] && [ "${reasons[0]}" = "$BEHIND_MAIN" ]; then
+      stop_on_pr "$head" "$(reason_file "$ROUND_LIMIT rounds are done, and the branch is behind main: Qodo is asked only after a round merges it.")"
+    fi
     stop_on_pr "$head" "$(reason_file "The review still has findings after $ROUND_LIMIT rounds.")"
   fi
   round=$((started + 1))
@@ -1868,12 +1873,12 @@ qodo_decide() {
 }
 
 # The Qodo step's part 4: asks Qodo for a review, with a comment whose body is exactly
-# /agentic_review, after checking the PR again and counting the requests again right before it.
-# The caller has checked that the branch is up to date with main. Exits.
+# /agentic_review, after checking the PR again, that the branch is still up to date with main, and
+# counting the requests again right before it. Exits.
 qodo_ask() {
   new_token
-  git_c fetch -q origin || fail "couldn't fetch origin"
   read_pr
+  git_c fetch -q origin || fail "couldn't fetch origin"
   local at
   at=$(git_c rev-parse "origin/$branch")
   if [ "$pr_state" != "open false" ] || [ "$at" != "$head" ] ||
@@ -1881,8 +1886,14 @@ qodo_ask() {
     log "PR #$pr changed ($pr_state, $branch at $at): not asking Qodo, the next run decides"
     exit 0
   fi
+  if ! git_c merge-base --is-ancestor origin/main HEAD; then
+    log "main moved on: not asking Qodo, the next run merges it first"
+    exit 0
+  fi
   read_comments
-  if [ "$(counted_requests)" != "$qodo_n" ]; then
+  local n
+  n=$(counted_requests)
+  if [ "$n" != "$qodo_n" ]; then
     log "someone asked Qodo meanwhile: the next run waits for that request"
     exit 0
   fi
@@ -1897,6 +1908,7 @@ qodo_ask() {
 # the newest counted request's record. Returns.
 qodo_ready() {
   local result sha req ans line
+  if ready_posted; then return 0; fi
   result=$(jq -r .result <<<"$qodo_rec")
   sha=$(jq -r .head <<<"$qodo_rec")
   req=$(comment_link "$(jq -r .qodo <<<"$qodo_rec")")
@@ -1918,12 +1930,15 @@ qodo_ready() {
   post_ready "$line"
 }
 
+# Whether "Ready for review by the user." names the head, from a new read of the comments.
+ready_posted() {
+  read_comments
+  jq -e --arg h "$head" --arg bot "$BOT_LOGIN" "$JQ_LIB"'any(marked($bot)[]; .m.ready == $h)' "$gh_dir/comments.json" >/dev/null
+}
+
 # Posts "Ready for review by the user." once per head commit, with the line $1 after it.
 post_ready() {
-  read_comments
-  if jq -e --arg h "$head" --arg bot "$BOT_LOGIN" "$JQ_LIB"'any(marked($bot)[]; .m.ready == $h)' "$gh_dir/comments.json" >/dev/null; then
-    return 0
-  fi
+  if ready_posted; then return 0; fi
   post_marked "Ready for review by the user.
 
 $1" "$(jq -n --arg h "$head" '{ready: $h}')" >/dev/null ||
