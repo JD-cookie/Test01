@@ -1,12 +1,14 @@
 # The runner asks Qodo to review its PRs
 
-Status: ready (2026-12-02), as ticket 0014. In the PR that builds it, it moves to `docs/tickets/` (ticket 0006's layout), and that PR edits the runner's spec doc, `docs/features/0007-agent-runner.md`, in place.
+Status: built (2026-12-02), as ticket 0014, by Claude Code (claude-opus-5-5) in a session with the user (claim `a9140e23`, `claude-00cb8987`).
+
+**Spec docs changed:** [0007-agent-runner.md](../features/0007-agent-runner.md) (the Qodo step, the records, and the review step's steps 2, 4, 5, and 10, edited in place), [docs/devops.md](../devops.md) ("The runner" and "Code review"), [docs/README.md](../README.md) (the runner's row).
 
 This is part 3 of the runner:
 1. [A runner that builds a ready ticket into a PR](../features/0007-agent-runner.md), ticket 0007: the runner, run by hand. Built.
-2. [The runner reviews its PRs with our agents](../tickets/0013-agent-review-rounds.md), ticket 0013: the review step. Built. **Blocks this one.**
+2. [The runner reviews its PRs with our agents](0013-agent-review-rounds.md), ticket 0013: the review step. Built. **Blocks this one.**
 3. **This one:** the runner asks Qodo for its review, by ticket 0012's rules.
-4. [Start the runner on a timer](agent-timer.md): blocked by all three.
+4. [Start the runner on a timer](https://github.com/JD-cookie/Test01/blob/6930ade0db9fed03101245377fe3c79690e7bdcf/docs/backlog/agent-timer.md): blocked by all three.
 
 Terms, records, and steps are the runner's spec's ([0007-agent-runner.md](../features/0007-agent-runner.md): "Concepts", "The runner's records", "Review step"). A request, Qodo's answer, the second request, and the test for it are ticket 0012's ("Code review" in [docs/devops.md](../devops.md), and `next-ticket` step 4, "Ask Qodo once"). This doc only adds to them, and changes the spec in place.
 
@@ -230,3 +232,18 @@ Refined 2026-12-01/02 by Claude Code (claude-opus-5-5).
 - **Q4, no Qodo review is the user's call, without `needs-help`** (2026-12-02): a skip, a notice, or no answer within 60 minutes isn't asked again (0012), and there's nothing to fix by hand, so the runner says so in the Ready comment instead of stopping.
 - **Q5, other logins' requests aren't counted** (2026-12-02): 0013 already doesn't wait for them; counting them would let anyone on the public repo use up the PR's two requests, and stopping for each would let them stop the runner.
 - **Q6, a Qodo record per request** (2026-12-02): Qodo rewrites its review comment's commit marker on every push (PR #33), so what it reviewed, and whether it answered within the hour, must be written down when the answer comes. A visible comment also tells the user, as 0012 asks.
+
+## Delivery and review
+
+Built 2026-12-02 on the branch `0014-agent-asks-qodo`, by Claude Code (claude-opus-5-5), in a session with the user. The claim was made by name (`scripts/ticket.sh claim 0014-agent-asks-qodo claude-00cb8987`, claim `a9140e23`), in a worktree of its own, so the user's uncommitted files in the main checkout stayed untouched.
+
+**Changed from the version marked ready,** decided in the build and written into the runner's spec:
+- The request is posted like every other comment of the runner's (`gh api -X POST …/issues/<n>/comments --input <file>`, the body exactly `/agentic_review`), not with `-f body=`: one way to post keeps the tests' `gh` stub small.
+- In "Ask", the head is checked against `origin/<branch>` after a fetch, not the PR's `head.sha`, as every other check of the head in the review step does.
+- The record is added to the run's read of the comments as posted (its id from GitHub's answer, its time the read's), not taken from GitHub's whole answer.
+- Check 18's conflict case conflicts in `src/file.txt`, the file the tests' build commit changes, not `scripts/x.sh`.
+- The existing cases that expected `Ready for review by the user.` from the round's own run now expect the request from the next run (checks 11, 13, and 14), or get a request already answered first (check 13's abandoned commit, and check 14's "main moved on"), so they still test what they did. The stop's held push in check 13 also checks that the record comes before the push.
+
+**Acceptance checks:**
+1. to 5. Pass: `ok 16` to `ok 20` in `scripts/test/agent-run.test.sh` (2026-12-02), with the changed checks 10, 11, 13, and 14 (`ok 10` to `ok 14`).
+6. `npm run check`: see below.

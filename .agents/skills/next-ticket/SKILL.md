@@ -89,7 +89,7 @@ Then open the PR:
 
 ## 4. Take it through review
 
-Qodo doesn't review a PR on its own: the repo's `.pr_agent.toml` turns its automatic review off, and it reviews when asked, with a `/agentic_review` comment ("Code review" in `docs/devops.md`). So the PR is asked for one Qodo review, once it's ready, and for a second, last one only if code changed after it. (The runner's PRs are asked for by the user, once the runner comments `Ready for review by the user.`, until "The runner asks Qodo to review its PRs" in the backlog is built.)
+Qodo doesn't review a PR on its own: the repo's `.pr_agent.toml` turns its automatic review off, and it reviews when asked, with a `/agentic_review` comment ("Code review" in `docs/devops.md`). So the PR is asked for one Qodo review, once it's ready, and for a second, last one only if code changed after it. (The runner asks on its own PRs, by these rules, once its review rounds have nothing left: a session doesn't ask there. See "The Qodo step" in `docs/features/0007-agent-runner.md`.)
 
 ### Ask Qodo once
 

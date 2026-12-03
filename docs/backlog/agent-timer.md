@@ -5,7 +5,7 @@ Status: **designed**. When the user marks it `ready`, it gets a number and this 
 This is part 4 of 4, split on 2026-11-19 from "An agent that builds ready tickets on a timer" (part 2 was redesigned and split in two on 2026-11-30):
 1. [A runner that builds a ready ticket into a PR](../features/0007-agent-runner.md). **Blocks this one.**
 2. [The runner reviews its PRs with our agents](../tickets/0013-agent-review-rounds.md): built, the review step in [0007-agent-runner.md](../features/0007-agent-runner.md).
-3. "The runner asks Qodo to review its PRs" (a backlog row). **Blocks this one.**
+3. [The runner asks Qodo to review its PRs](../tickets/0014-agent-asks-qodo.md): built, the Qodo step in [0007-agent-runner.md](../features/0007-agent-runner.md).
 4. **This one:** the timer.
 
 Terms, the runner, and its checks are part 1's and part 2's. This doc only adds to them.

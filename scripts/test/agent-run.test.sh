@@ -1559,13 +1559,13 @@ expect "a request 5 minutes old: it says so" grep -q 'is pending' "$T/out"
 comment "$QODO" "Qodo is busy working on it" 280 >/dev/null
 run_runner
 expect "a request and Qodo busy: it waits" quiet
-# The request 61 minutes old, no answer: a round, and nothing posted about Qodo.
+# The request 61 minutes old, no answer: a round, and the none record (ticket 0014's).
 review_setup
 ci_green "$H"
-comment JD-cookie "/agentic_review" 3660 >/dev/null
+r=$(comment JD-cookie "/agentic_review" 3660)
 run_runner
 expect "a request 61 minutes old: a round" [ "$(claude_calls)" -eq 1 ]
-expect "a request 61 minutes old: nothing posted about Qodo" bash -c "! jq -r '.[] | select(.user.login == \"jd-cookie-agent[bot]\") | .body' '$T/gh/comments.json' | grep -qi qodo"
+expect "a request 61 minutes old: the none record" [ "$(posted "Qodo didn't answer the request https://github.com/JD-cookie/Test01/pull/9#issuecomment-$r within 60 minutes.")" -eq 1 ]
 # A skip or a notice after the request: a round at once, without the skip in the prompt.
 for skip in "Qodo did not complete this review — the change was judged trivial. SKIP-TEXT" "<!-- qodo:billing-blocked --> SKIP-TEXT"; do
   review_setup
@@ -1866,7 +1866,7 @@ reset_calls
 run_runner
 expect "markers: the next run posts the reply from the marker, unchanged" bash -c "jq -r '.[-1].body' '$T/gh/review-comments.json' | grep -q '^Answered --> REPLY-ARROW\$'"
 expect "markers: a quoted stop marker isn't a stop" bash -c "! grep -q needs-help '$T/calls/seq'"
-expect "markers: then Ready" [ "$(posted 'Ready for review by the user.')" -eq 1 ]
+expect "markers: then the request for Qodo's review" [ "$(posted /agentic_review)" -eq 1 ]
 # A 70,000-character round.md: the report is under 60,000 characters, the run folder has it whole.
 review_setup
 ci_green "$H"
@@ -1956,6 +1956,13 @@ bot_comment() {
 <!-- jd-cookie-agent v1 $(printf '%s' "$2" | base64 -w0) -->" "$3"
 }
 started_of() { bot_comment "Agent round $1 started" "{\"round\":$1,\"reviewed\":\"$2\"}" "$3"; }
+# qodo_rec <request id> <the request's age> <head> <result> <answer id, or null> <age>: the runner's
+# Qodo record of a request (ticket 0014). With result none, the Qodo step posts Ready.
+qodo_rec() {
+  # shellcheck disable=SC2016 # jq's $variables, not the shell's
+  bot_comment "Qodo record (a test's)" "$(jq -nc --argjson r "$1" --arg at "$(ago "$2")" --arg h "$3" --arg res "$4" --argjson a "$5" \
+    '{qodo: $r, at: $at, head: $h, result: $res, answer: $a}')" "$6"
+}
 abandoned_count() { jq '[.[] | select(.body | startswith("Agent round") and contains("push was abandoned"))] | length' "$T/gh/comments.json"; }
 last_body() { jq -r '[.[] | select(.user.login == "jd-cookie-agent[bot]")] | last | .body' "$T/gh/comments.json"; }
 
@@ -2064,8 +2071,12 @@ for kind in request plain; do
     expect "[request] the stop's push waits for the request, and no label" bash -c "[ \"\$(git -C '$T/origin.git' rev-parse 0042-thing)\" = '$H' ] && ! grep -q '^labeled' '$T/calls/seq'"
     qodo_review "$H" 0 >/dev/null
     later 660
+    echo log >"$T/push.mode"
   fi
   run_runner
+  rm -f "$T/push.mode"
+  [ "$kind" != request ] ||
+    expect "[request] the record, then the stop's push" bash -c "grep -n '^comment [0-9]* Qodo reviewed $H \|^push log' '$T/calls/seq' | head -n 1 | grep -q 'Qodo reviewed'"
   expect "[$kind] the stop's push is made, then the label, no claude call" bash -c "[ \"\$(git -C '$T/origin.git' rev-parse 0042-thing)\" != '$H' ] && grep -q '^labeled 9 needs-help' '$T/calls/seq' && [ ! -e '$T/calls/claude.count' ]"
 done
 # A stop with no label, and the branch since moved: no label, and the review step on the new head.
@@ -2137,6 +2148,9 @@ done
 # reply isn't posted, and its report is "on the branch", with the push abandoned.
 review_setup
 ci_green "$H"
+# A request already answered: the Qodo step posts Ready, and asks nothing.
+r=$(comment JD-cookie "/agentic_review" 3000)
+qodo_rec "$r" 3000 "$H" none null 2900 >/dev/null
 inline "$QODO" "QODO-ROUND-1-COMMENT" 300 >/dev/null
 round_agent default "$FIX"
 die_after POST '*/issues/9/comments' '**Agent round 1**'
@@ -2425,7 +2439,7 @@ undie
 later 60
 reset_calls
 run_runner
-expect "a crash before Ready: the next run posts it, no claude call" [ "$(posted 'Ready for review by the user.')/$(claude_calls)" = "1/0" ]
+expect "a crash after the report: the next run asks Qodo, no claude call" [ "$(posted /agentic_review)/$(claude_calls)" = "1/0" ]
 
 # An owner comment dated in the cutoff's own second, after the round's read: the next run runs a
 # round with it. An owner comment from before the cutoff, edited after it: the same.
@@ -2542,7 +2556,7 @@ later 60
 ci_green "$H2" 30
 reset_calls
 run_runner
-expect "the merge only: the next run posts Ready, no review run, no claude" [ "$(posted 'Ready for review by the user.')/$(review_calls)/$(claude_calls)" = "1/0/0" ]
+expect "the merge only: the next run asks Qodo, no review run, no claude" [ "$(posted /agentic_review)/$(review_calls)/$(claude_calls)" = "1/0/0" ]
 review_setup
 ci_green "$H"
 round_agent default "$FIX"
@@ -2560,18 +2574,23 @@ result 13 "the round limit, and crashes in a round"
 # ---- 14. Done, and the rest ----------------------------------------------------------------
 
 # Done: CI green on a head no round has reviewed, and the agent changing nothing: one review run,
-# one claude call, "Agent round 1" and Ready in that same run; no tracked file changed in the
-# clone, nothing pushed. A second run calls neither again, and posts nothing.
+# one claude call, "Agent round 1", and no Ready in that run; no tracked file changed in the
+# clone, nothing pushed. A second run calls neither again, and asks Qodo (ticket 0014); a third,
+# with the request pending, posts nothing.
 review_setup
 ci_green "$H"
 run_runner
-expect "done: review and claude once, the report, then Ready" [ "$(review_calls)/$(claude_calls)/$(posted '**Agent round 1**')/$(posted 'Ready for review by the user.')" = "1/1/1/1" ]
+expect "done: review and claude once, the report, no Ready yet" [ "$(review_calls)/$(claude_calls)/$(posted '**Agent round 1**')/$(posted 'Ready for review by the user.')" = "1/1/1/0" ]
 expect "done: no tracked file changed in the clone" [ -z "$(git -C "$clone" status --porcelain --untracked-files=no)" ]
 expect "done: nothing pushed" [ "$(branch_head)" = "$H" ]
 later 60
 reset_calls
 run_runner
-expect "done: a second run does nothing" quiet
+expect "done: a second run asks Qodo, and calls neither" [ "$(posted /agentic_review)/$(review_calls)/$(claude_calls)" = "1/0/0" ]
+later 60
+reset_calls
+run_runner
+expect "done: a third run does nothing" quiet
 # CI stays red: a failed job, and the agent changing nothing: needs-help, and no Ready.
 review_setup
 run_of "$H" CI failure 600 >/dev/null
@@ -2591,18 +2610,22 @@ ci_green "$H" 30
 round_agent default
 reset_calls
 run_runner
-expect "a title change: the next run posts Ready, no claude call" [ "$(posted 'Ready for review by the user.')/$(claude_calls)" = "1/0" ]
+expect "a title change: the next run asks Qodo, no claude call" [ "$(posted /agentic_review)/$(claude_calls)" = "1/0" ]
 review_setup
 ci_green "$H"
 round_agent 1 'printf "Bad title\n" >.agent/pr.md'
 run_runner
 expect "a bad title: the try fails, and it isn't set" bash -c "[ \"\$(cat '$T/calls/claude.count')\" = 2 ] && ! grep -q '^title' '$T/calls/seq' && grep -q 'fails commitlint' '$T/calls/claude-2.prompt'"
 
-# Main moved on: after Ready, main one commit ahead and nothing else new: no claude call. With a
-# new owner comment too: a round, whose review run sees the merge of main, and whose push holds
-# the merge.
+# Main moved on: after Ready (a request already answered), main one commit ahead and nothing else
+# new: no claude call. With a new owner comment too: a round, whose review run sees the merge of
+# main, and whose push holds the merge.
 review_setup
 ci_green "$H"
+r=$(comment JD-cookie "/agentic_review" 3000)
+qodo_rec "$r" 3000 "$H" none null 2900 >/dev/null
+run_runner
+later 60
 run_runner
 w=$T/mainside
 git clone -q "$T/origin.git" "$w"
@@ -2621,7 +2644,7 @@ merge=$(cat "$T/calls/review-1.head" 2>/dev/null)
 expect "main moved on and a comment: a round whose review run sees the merge" bash -c "[ \"\$(cat '$T/calls/claude.count')\" = 1 ] && git -C '$T/origin.git' merge-base --is-ancestor main '$merge'"
 expect "main moved on and a comment: the push holds the merge" [ "$(branch_head)" = "$merge" ]
 
-# Qodo's review after Ready: an owner's request, then Qodo's review comment naming the head,
+# Qodo's review of the owner's request: the owner's request, then Qodo's review comment naming the head,
 # settled, with one finding: a round with the comment, without a review run. The agent fixing it:
 # the round pushes, and the run after that, on the new head, runs a round with a review run.
 review_setup
@@ -2780,5 +2803,410 @@ expect "no reports posted: no REPORT-ONLY-TEXT" bash -c "! grep -q REPORT-ONLY-T
 expect "no reports posted: no run folder path" bash -c "! grep -q '$XDG_STATE_HOME' <<<'$(tr "'" ' ' <<<"$posted_text")'"
 expect "no reports posted: round.md's text is there" grep -q ROUND-NOTES <<<"$posted_text"
 result 14 "done, red CI, titles, main, Qodo after ready, drafts, conflicts, refused pushes, the setup check, and what's posted"
+
+# ---- The Qodo step: helpers ----------------------------------------------------------------
+#
+# Checks 16 to 20 are the Qodo step's (ticket 0014's checks 1 to 5).
+
+# reviewed_round: CI green on the head, and a round on it that changes nothing; then the next
+# run's calls are fresh, a minute later. The head is then agent-reviewed, with nothing new.
+reviewed_round() {
+  run_runner
+  later 60
+  reset_calls
+}
+# The request link and the line of the runner's comments that start with $1.
+link() { printf 'https://github.com/JD-cookie/Test01/pull/9#issuecomment-%s' "$1"; }
+starts() { jq -r --arg t "$1" '[.[] | select(.user.login == "jd-cookie-agent[bot]" and (.body | startswith($t)))] | length' "$T/gh/comments.json"; }
+# The App's requests on the PR.
+app_requests() { jq '[.[] | select(.user.login == "jd-cookie-agent[bot]" and .body == "/agentic_review")] | length' "$T/gh/comments.json"; }
+last_request() { jq -r '[.[] | select(.user.login == "jd-cookie-agent[bot]" and .body == "/agentic_review")] | last | .id' "$T/gh/comments.json"; }
+# The decoded marker of the runner's comment whose body starts with $1.
+marker_starting() {
+  jq -r --arg t "$1" '[.[] | select(.user.login == "jd-cookie-agent[bot]" and (.body | startswith($t)))] | last | .body' "$T/gh/comments.json" |
+    sed -n 's/.*<!-- jd-cookie-agent v1 \([A-Za-z0-9+/=]*\) -->.*/\1/p' | tail -n 1 | base64 -d
+}
+# rename_marker <comment id> <sha> <age>: Qodo rewrites its review comment's marker to name <sha>.
+rename_marker() {
+  local b
+  b=$(jq -r --argjson id "$1" '.[] | select(.id == $id) | .body' "$T/gh/comments.json" |
+    sed -E "s#(<!-- https://github.com/JD-cookie/Test01/commit/)[0-9a-f]{40}( -->)#\1$2\2#")
+  edit_comment "$1" "$b" "$3"
+}
+# main_commit <path> <line>: a commit on main at origin that adds the line to the file.
+main_commit() {
+  local w=$T/mainside
+  [ -d "$w" ] || git clone -q "$T/origin.git" "$w"
+  git -C "$w" fetch -q origin && git -C "$w" reset -q --hard origin/main
+  mkdir -p "$w/$(dirname "$1")"
+  echo "$2" >>"$w/$1"
+  git -C "$w" add -A && git -C "$w" -c user.name=x -c user.email=x@example.invalid commit -q -m "feat(server): main moves"
+  git -C "$w" push -q origin HEAD:main
+}
+# push_file <path> <line>: someone's commit on the PR's branch that adds the line to the file;
+# prints the sha.
+push_file() {
+  git -C "$T/claimer" fetch -q origin && git -C "$T/claimer" reset -q --hard origin/0042-thing
+  mkdir -p "$T/claimer/$(dirname "$1")"
+  echo "$2" >>"$T/claimer/$1"
+  git -C "$T/claimer" add -A && git -C "$T/claimer" -c user.name=x -c user.email=x@example.invalid commit -q -m "feat(server): $2"
+  git -C "$T/claimer" push -q origin 0042-thing
+  branch_head
+}
+
+# ---- 16. Asking ----------------------------------------------------------------------------
+
+# A round that changes nothing posts no request and no Ready, and says the next run decides. The
+# next run asks: one comment, as the App, exactly /agentic_review. A run 5 minutes later waits.
+review_setup
+ci_green "$H"
+run_runner
+expect "a round that changes nothing: no request, no Ready" \
+  [ "$(posted 'Agent round 1 started')/$(posted '**Agent round 1**')/$(posted /agentic_review)/$(posted 'Ready for review by the user.')" = "1/1/0/0" ]
+expect "a round that changes nothing: the next run decides" grep -q 'round 1 changed nothing: the next run decides' "$T/out"
+later 60
+reset_calls
+run_runner
+expect "the next run asks: one request, as the App, exactly /agentic_review" \
+  [ "$(posted /agentic_review)/$(app_requests)/$(seq_count '^comment')/$(claude_calls)/$(review_calls)" = "1/1/1/0/0" ]
+expect "the next run asks: it logs the request" grep -q "asked Qodo to review $H: request $(last_request)" "$T/out"
+expect "the next run asks: no Ready" [ "$(posted 'Ready for review by the user.')" -eq 0 ]
+later 300
+reset_calls
+run_runner
+expect "the request 5 minutes old, no answer: nothing posted or pushed, no round" bash -c "[ '$(branch_head)' = '$H' ] && [ \"\$(grep -c '^comment\|^labeled' '$T/calls/seq')\" = 0 ] && [ ! -e '$T/calls/claude.count' ]"
+# The branch behind main when Qodo is asked next: a round instead, which merges main, reviews the
+# merged head, and pushes the merge. The next run, with CI green on it, asks.
+review_setup
+ci_green "$H"
+reviewed_round
+main_commit src/main.txt "on main"
+run_runner
+H2=$(branch_head)
+expect "behind main: no request, a round for it" bash -c "[ \"\$(grep -c '^comment [0-9]* /agentic_review\$' '$T/calls/seq')\" = 0 ] && grep -q 'a round is needed: the branch is behind main' '$T/out'"
+expect "behind main: the review run on the merged head, and the merge pushed" \
+  bash -c "[ '$H2' != '$H' ] && [ \"\$(cat '$T/calls/review-1.head')\" = '$H2' ] && git -C '$T/origin.git' merge-base --is-ancestor main '$H2'"
+pushed_at "$H2" 0
+later 60
+ci_green "$H2" 30
+reset_calls
+run_runner
+expect "behind main: the next run asks" [ "$(posted /agentic_review)/$(claude_calls)" = "1/0" ]
+# Qodo's review comment edited during the round that changed nothing (a second pass with a new
+# finding): the next run runs a round with it, and posts no request and no Ready.
+review_setup
+ci_green "$H"
+comment JD-cookie "/agentic_review" 1500 >/dev/null
+q=$(qodo_review "$H" 900 "1. QODO-FIRST.")
+round_agent default "jq --argjson id $q --arg t \"\$AGENT_RUN_NOW\" 'map(if .id == \$id then .body += \" QODO-SECOND-PASS\" | .updated_at = \$t else . end)' \"\$STUB_T/gh/comments.json\" >\"\$STUB_T/gh/c.tmp\" && mv \"\$STUB_T/gh/c.tmp\" \"\$STUB_T/gh/comments.json\""
+run_runner
+round_agent default
+later 60
+reset_calls
+run_runner
+expect "a second pass during the round: a round with it, no request, no Ready" \
+  bash -c "[ \"\$(cat '$T/calls/claude.count')\" = 1 ] && grep -q QODO-SECOND-PASS '$T/calls/claude-1.prompt' && ! grep -q '/agentic_review\$\|Ready for review' '$T/calls/seq'"
+# Only a stranger's request, 5 minutes old: logged, not waited for, and the runner asks.
+review_setup
+ci_green "$H"
+reviewed_round
+s=$(comment stranger "/agentic_review" 300)
+run_runner
+expect "a stranger's request: logged, and the runner asks" \
+  bash -c "grep -q 'request $s by stranger' '$T/out' && [ \"\$(grep -c '^comment [0-9]* /agentic_review\$' '$T/calls/seq')\" = 1 ]"
+# The request's POST fails: exit 1. With the request then on the PR (only the answer was lost),
+# the next run posts nothing more.
+review_setup
+ci_green "$H"
+reviewed_round
+: >"$T/gh/fail-comment"
+run_runner
+rm -f "$T/gh/fail-comment"
+expect "the request's post fails: exit 1, no request" [ "$rc/$(app_requests)" = "1/0" ]
+comment "jd-cookie-agent[bot]" "/agentic_review" 30 >/dev/null
+reset_calls
+run_runner
+expect "the request there after all: nothing more posted" [ "$rc/$(app_requests)/$(seq_count '^comment')" = "0/1/0" ]
+# An owner's request posted between the count and the count again (the gh stub adds it after the
+# PR's second read, the one right before the re-count): nothing posted, exit 0.
+review_setup
+ci_green "$H"
+reviewed_round
+cat >"$T/gh/after" <<'EOF'
+if [ "$method $path" = "GET $R/pulls/9" ]; then
+  n=$(( $(cat "$G/pr-reads" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$G/pr-reads"
+  [ "$n" -ne 2 ] || upd --arg t "$NOW" '. + [{id: 8100, user: {login: "JD-cookie"}, body: "/agentic_review", created_at: $t, updated_at: $t}]' "$G/comments.json"
+fi
+EOF
+run_runner
+rm -f "$T/gh/after"
+expect "a request between the counts: nothing posted, exit 0" [ "$rc/$(app_requests)/$(seq_count '^comment')" = "0/0/0" ]
+expect "a request between the counts: it says so" grep -q 'someone asked Qodo meanwhile' "$T/out"
+result 16 "the Qodo step asks"
+
+# ---- 17. Records ---------------------------------------------------------------------------
+
+# The App's request, settled: the next run records it (result review, the head at the request,
+# the answer), and runs a round with Qodo's comment. A later run posts no second record. With
+# nothing new after it, the run after that posts Ready with the Qodo reviewed line.
+review_setup
+ci_green "$H"
+reviewed_round
+run_runner
+req=$(last_request)
+q=$(qodo_review "$H" 0 "1. QODO-RECORDED.")
+later 660
+reset_calls
+run_runner
+expect "settled: the record's text" [ "$(posted "Qodo reviewed $H for the request $(link "$req"): $(link "$q").")" -eq 1 ]
+m=$(marker_starting "Qodo reviewed")
+expect "settled: the record's fields" [ "$(jq -c '[.qodo, .head, .result, .answer]' <<<"$m")" = "[$req,\"$H\",\"review\",$q]" ]
+expect "settled: at is the request's time" [ "$(jq -r .at <<<"$m")" = "$(jq -r --argjson id "$req" '.[] | select(.id == $id) | .created_at' "$T/gh/comments.json")" ]
+expect "settled: a round with Qodo's comment" bash -c "[ \"\$(cat '$T/calls/claude.count')\" = 1 ] && grep -q QODO-RECORDED '$T/calls/claude-1.prompt'"
+later 60
+reset_calls
+run_runner
+expect "a later run: no second record" [ "$(starts 'Qodo reviewed')" -eq 1 ]
+expect "a later run: Ready, with the Qodo reviewed line" \
+  bash -c "[ \"\$(grep -c '^comment [0-9]* Ready for review by the user.\$' '$T/calls/seq')\" = 1 ] && jq -r '.[-1].body' '$T/gh/comments.json' | grep -qxF 'Qodo reviewed $H ($(link "$q")), and the rounds since have handled its findings.'"
+# A skip after the request: the record says skip, no round, and Ready with the skip line in the
+# same run. No second request, even after a code change and a round.
+review_setup
+ci_green "$H"
+reviewed_round
+run_runner
+req=$(last_request)
+k=$(comment "$QODO" "Qodo did not complete this review — the change was judged trivial. SKIP-TEXT" 0)
+later 60
+reset_calls
+run_runner
+expect "a skip: the record" [ "$(posted "Qodo didn't review $H for the request $(link "$req"): it skipped or posted a notice, $(link "$k").")/$(marker_starting "Qodo didn't review" | jq -r .result)" = "1/skip" ]
+expect "a skip: no round, Ready with the skip line" \
+  bash -c "[ ! -e '$T/calls/claude.count' ] && jq -r '.[-1].body' '$T/gh/comments.json' | grep -qxF \"Qodo didn't review: it skipped or posted a notice for the request $(link "$req") ($(link "$k")). Merging without Qodo's review is your call.\""
+H2=$(push_commit "feat(server): more")
+pushed_at "$H2" 0
+ci_green "$H2" 0
+later 60
+reset_calls
+run_runner
+later 60
+reset_calls
+run_runner
+expect "a skip: after a code change and a round, no second request, Ready on the new head" \
+  [ "$(app_requests)/$(posted 'Ready for review by the user.')" = "1/1" ]
+# No answer, the request 61 minutes old: the record says none, and Ready with its line.
+review_setup
+ci_green "$H"
+reviewed_round
+run_runner
+req=$(last_request)
+later 3660
+reset_calls
+run_runner
+expect "no answer: the none record" [ "$(posted "Qodo didn't answer the request $(link "$req") within 60 minutes.")/$(marker_starting "Qodo didn't answer" | jq -r '"\(.result) \(.answer)"')" = "1/none null" ]
+expect "no answer: Ready with its line, no second request" \
+  bash -c "[ \"\$(grep -c '^comment [0-9]* /agentic_review\$' '$T/calls/seq')\" = 0 ] && jq -r '.[-1].body' '$T/gh/comments.json' | grep -qxF \"Qodo didn't answer the request $(link "$req") within 60 minutes. Merging without Qodo's review is your call.\""
+# After a review record of A, Qodo's comment rewritten to name a later head B (its self-edit on a
+# push): the record still names A, and the second-request test runs with A (B changes code, so
+# it asks).
+review_setup
+ci_green "$H"
+comment JD-cookie "/agentic_review" 1500 >/dev/null
+q=$(qodo_review "$H" 900)
+run_runner
+expect "the self-edit case: recorded with A" [ "$(marker_starting "Qodo reviewed" | jq -r .head)" = "$H" ]
+H2=$(push_commit "feat(server): B")
+pushed_at "$H2" 0
+ci_green "$H2" 0
+rename_marker "$q" "$H2" 0
+later 60
+reset_calls
+run_runner
+later 60
+reset_calls
+run_runner
+expect "the self-edit case: still one record, of A" [ "$(starts 'Qodo reviewed')/$(marker_starting "Qodo reviewed" | jq -r .head)" = "1/$H" ]
+expect "the self-edit case: the test runs with A, and asks" [ "$(posted /agentic_review)" -eq 1 ]
+# A held push (step 1): the request settled, the run records it before it pushes. The next run,
+# with Qodo's comment rewritten to name the pushed head, isn't held, and runs a round.
+review_setup
+ci_green "$H"
+round_agent default "$FIX
+jq --arg t \"\$AGENT_RUN_NOW\" '. + [{id: 8000, user: {login: \"JD-cookie\"}, body: \"/agentic_review\", created_at: \$t, updated_at: \$t}]' \"\$STUB_T/gh/comments.json\" >\"\$STUB_T/gh/c.tmp\" && mv \"\$STUB_T/gh/c.tmp\" \"\$STUB_T/gh/comments.json\""
+run_runner
+round_agent default
+expect "held: no push yet" [ "$(branch_head)" = "$H" ]
+q=$(qodo_review "$H" 0 "1. QODO-HELD.")
+later 660
+echo log >"$T/push.mode"
+reset_calls
+run_runner
+rm -f "$T/push.mode"
+H2=$(branch_head)
+expect "held: the record, then the push" \
+  bash -c "[ '$H2' != '$H' ] && grep -n '^comment [0-9]* Qodo reviewed $H \|^push log' '$T/calls/seq' | head -n 1 | grep -q 'Qodo reviewed'"
+pushed_at "$H2" 0
+ci_green "$H2" 0
+rename_marker "$q" "$H2" 0
+later 60
+reset_calls
+run_runner
+expect "held: the next run isn't held, and runs a round" bash -c "! grep -q 'is pending' '$T/out' && [ \"\$(cat '$T/calls/claude.count')\" = 1 ]"
+# Within one run: no request at step 2's read, then an owner's request posted and settled while the
+# agent runs (dated before the run): the run records it before the round's push.
+review_setup
+ci_green "$H"
+round_agent default "$FIX
+jq --arg c \"$(ago 1500)\" --arg u \"$(ago 900)\" --rawfile q '$T/qodo-body' '. + [{id: 8200, user: {login: \"JD-cookie\"}, body: \"/agentic_review\", created_at: \$c, updated_at: \$c}, {id: 8201, user: {login: \"$QODO\"}, body: \$q, created_at: \$u, updated_at: \$u}]' \"\$STUB_T/gh/comments.json\" >\"\$STUB_T/gh/c.tmp\" && mv \"\$STUB_T/gh/c.tmp\" \"\$STUB_T/gh/comments.json\""
+sed -E "s#(<!-- https://github.com/JD-cookie/Test01/commit/)[0-9a-f]{40}( -->)#\1$H\2#" "$qodo_fixtures/qodo-review-pr32.md" >"$T/qodo-body"
+echo log >"$T/push.mode"
+run_runner
+rm -f "$T/push.mode"
+expect "within one run: the record, then the round's push" \
+  bash -c "[ '$(branch_head)' != '$H' ] && grep -n '^comment [0-9]* Qodo reviewed $H \|^push log' '$T/calls/seq' | head -n 1 | grep -q 'Qodo reviewed'"
+# The App's request deleted after its record: still counted. With one more counted request, no
+# third is posted, and the run posts Ready.
+review_setup
+ci_green "$H"
+reviewed_round
+r1=$(comment "jd-cookie-agent[bot]" "/agentic_review" 50)
+qodo_rec "$r1" 50 "$H" none null 40 >/dev/null
+delete_comment "$r1"
+r2=$(comment JD-cookie "/agentic_review" 30)
+qodo_rec "$r2" 30 "$H" none null 20 >/dev/null
+run_runner
+expect "a deleted, recorded request: still counted, no third, Ready" \
+  [ "$(posted /agentic_review)/$(posted 'Ready for review by the user.')" = "0/1" ]
+result 17 "the Qodo records"
+
+# ---- 18. The second request ----------------------------------------------------------------
+
+# second_case <kind>: one review record of A (the build's head), and an agent-reviewed head B, up
+# to date with main, with CI green: B per kind. Then the deciding run.
+second_case() {
+  review_setup
+  A=$H
+  ci_green "$A"
+  local req q
+  req=$(comment JD-cookie "/agentic_review" 1500)
+  q=$(qodo_review "$A" 900)
+  QA=$q
+  local r=$A
+  [ "$1" != missing ] || r=0123456789abcdef0123456789abcdef01234567
+  qodo_rec "$req" 1500 "$r" review "$q" 800 >/dev/null
+  case $1 in
+    code) B=$(push_file scripts/x.sh "echo code") ;;
+    docs) B=$(push_file docs/x.md "more docs") ;;
+    merge)
+      main_commit server/x.ts "export const x = 1;"
+      git -C "$T/claimer" fetch -q origin && git -C "$T/claimer" reset -q --hard origin/0042-thing
+      git -C "$T/claimer" -c user.name=x -c user.email=x@example.invalid merge -q --no-edit origin/main
+      git -C "$T/claimer" push -q origin 0042-thing
+      B=$(branch_head) ;;
+    conflict)
+      main_commit src/file.txt "main's line"
+      git -C "$T/claimer" fetch -q origin && git -C "$T/claimer" reset -q --hard origin/0042-thing
+      git -C "$T/claimer" -c user.name=x -c user.email=x@example.invalid merge -q --no-edit origin/main >/dev/null 2>&1 || true
+      printf 'one\nfeat(server): the build\nmain'"'"'s line\n' >"$T/claimer/src/file.txt"
+      git -C "$T/claimer" add -A && git -C "$T/claimer" -c user.name=x -c user.email=x@example.invalid commit -q --no-edit
+      git -C "$T/claimer" push -q origin 0042-thing
+      B=$(branch_head) ;;
+    missing) B=$A ;;
+  esac
+  if [ "$B" != "$A" ]; then pushed_at "$B" 600; ci_green "$B" 500; fi
+  reviewed_round
+  run_runner
+}
+# Code changed after the review: a second request. After its answer, its record, and a round that
+# changes nothing, Ready, and never a third request, even after another code change.
+second_case code
+expect "code changed: a second request" [ "$(posted /agentic_review)" -eq 1 ]
+rename_marker "$QA" "$B" 0
+later 660
+reset_calls
+run_runner
+expect "the second answer: recorded, a round with it" [ "$(posted "Qodo reviewed $B for the request $(link "$(last_request)"): $(link "$QA").")/$(claude_calls)" = "1/1" ]
+later 60
+reset_calls
+run_runner
+expect "two requests: Ready with the Qodo reviewed line" \
+  bash -c "jq -r '.[-1].body' '$T/gh/comments.json' | grep -qxF 'Qodo reviewed $B ($(link "$QA")), and the rounds since have handled its findings.'"
+C=$(push_file scripts/x.sh "echo more")
+pushed_at "$C" 0
+ci_green "$C" 0
+later 60
+reset_calls
+run_runner
+later 60
+reset_calls
+run_runner
+expect "two requests and more code: no third, Ready with the changed line" \
+  bash -c "[ '$(app_requests)' = 1 ] && jq -r '.[-1].body' '$T/gh/comments.json' | grep -qxF \"Qodo's last review was of $B ($(link "$QA")). Code outside docs/ changed after it, and Qodo isn't asked a third time.\""
+# Only docs changed: no request, Ready with the Qodo reviewed line, of A.
+second_case docs
+expect "docs only: no request, Ready of A" \
+  bash -c "[ \"\$(grep -c '^comment [0-9]* /agentic_review\$' '$T/calls/seq')\" = 0 ] && jq -r '.[-1].body' '$T/gh/comments.json' | grep -qxF 'Qodo reviewed $A ($(link "$QA")), and the rounds since have handled its findings.'"
+# A merge of main that changes server/x.ts: no request.
+second_case merge
+expect "a merge of main: no request, Ready" [ "$(posted /agentic_review)/$(posted 'Ready for review by the user.')" = "0/1" ]
+# A and the main that B contains conflict (B resolved it): a second request.
+second_case conflict
+expect "a conflict with main: a second request" [ "$(posted /agentic_review)" -eq 1 ]
+# The record's head isn't in the clone: needs-help, with the reason.
+second_case missing
+expect "the reviewed commit missing: needs-help with the reason" \
+  bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && jq -r '.[-1].body' '$T/gh/comments.json' | grep -qF \"Couldn't tell whether code changed after Qodo's review of 0123456789abcdef0123456789abcdef01234567.\""
+result 18 "the second request"
+
+# ---- 19. The round count -------------------------------------------------------------------
+
+# 5 rounds started before the owner's request, the request settled with a finding: round 1, no
+# needs-help. 5 rounds after the request: needs-help. 5 before a stranger's request: needs-help.
+# 5 before the App's request, deleted after its record: round 1, counted from the record's at.
+for kind in owner after stranger deleted; do
+  review_setup
+  ci_green "$H"
+  if [ "$kind" = after ]; then
+    r=$(comment JD-cookie "/agentic_review" 3000)
+    qodo_rec "$r" 3000 "$H" none null 2900 >/dev/null
+    for n in 1 2 3 4 5; do started_of "$n" "$H" $((2500 - n)) >/dev/null; done
+  else
+    for n in 1 2 3 4 5; do started_of "$n" "$H" $((5000 - n)) >/dev/null; done
+    case $kind in
+      owner) comment JD-cookie "/agentic_review" 1500 >/dev/null; qodo_review "$H" 900 "1. QODO-COUNT." >/dev/null ;;
+      stranger) comment stranger "/agentic_review" 1500 >/dev/null ;;
+      deleted)
+        r=$(comment "jd-cookie-agent[bot]" "/agentic_review" 1500)
+        qodo_rec "$r" 1500 "$H" none null 1400 >/dev/null
+        delete_comment "$r" ;;
+    esac
+  fi
+  run_runner
+  case $kind in
+    owner | deleted) expect "[$kind] 5 rounds before the request: round 1, no needs-help" bash -c "[ \"\$(grep -c '^comment [0-9]* Agent round 1 started\$' '$T/calls/seq')\" = 1 ] && ! grep -q '^labeled' '$T/calls/seq'" ;;
+    *) expect "[$kind] 5 rounds counted: needs-help" bash -c "grep -q '^labeled 9 needs-help' '$T/calls/seq' && jq -r '.[-1].body' '$T/gh/comments.json' | grep -q 'The review still has findings after 5 rounds.'" ;;
+  esac
+done
+result 19 "the round count starts again at each counted request"
+
+# ---- 20. Ready -----------------------------------------------------------------------------
+
+# One review record and nothing new: Ready once per head, with the Qodo reviewed line; a later run
+# on the same head posts nothing.
+review_setup
+ci_green "$H"
+r=$(comment JD-cookie "/agentic_review" 1500)
+q=$(qodo_review "$H" 900)
+qodo_rec "$r" 1500 "$H" review "$q" 800 >/dev/null
+reviewed_round
+run_runner
+expect "Ready: once, with the Qodo reviewed line" \
+  bash -c "[ \"\$(grep -c '^comment [0-9]* Ready for review by the user.\$' '$T/calls/seq')\" = 1 ] && jq -r '.[-1].body' '$T/gh/comments.json' | grep -qxF 'Qodo reviewed $H ($(link "$q")), and the rounds since have handled its findings.'"
+expect "Ready: its marker names the head" [ "$(marker_of 'Ready for review by the user.' | jq -r .ready)" = "$H" ]
+later 60
+reset_calls
+run_runner
+expect "Ready: a later run on the same head posts nothing" quiet
+result 20 "Ready, with a line on Qodo's review"
 
 [ "$failures" -eq 0 ] || exit 1
