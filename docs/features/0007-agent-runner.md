@@ -1,6 +1,6 @@
 # A runner that builds a ready ticket into a PR
 
-Status: implemented: parts 1, 2, and 3 of 4, the runner run by hand, its review step, and its Qodo step. The last part is in the backlog: [the timer](../backlog/agent-timer.md), which starts the runner every 15 minutes. It edits this doc when it's built.
+Status: implemented: parts 1, 2, and 3 of 4, the runner run by hand, its review step, and its Qodo step. The last part is in the backlog: [the timer](../backlog/0015-agent-timer.md), which starts the runner every 15 minutes. It edits this doc when it's built.
 
 ## Summary
 
