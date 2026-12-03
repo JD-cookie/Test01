@@ -36,7 +36,7 @@ REPO=Test01
 BOT_LOGIN='jd-cookie-agent[bot]'
 TRIES=3                     # tries to get the checks green, then stop for help
 OUTPUT_LINES=200            # lines of a failed check's output given to the fix try and the PR
-KEEP_LOGS=200               # run logs kept
+KEEP_DAYS=30                # days run logs and run folders are kept (one with saved work stays)
 LABEL_RUN="agent-run"       # quoted: ShellCheck reads a bare a-b as arithmetic (SC2100)
 LABEL_HELP=needs-help
 # The first line of a stop's PR description, which find_work recognizes.
@@ -2069,6 +2069,29 @@ finish_round() {
   stop_on_pr "$head" "$(reason_file "CI still fails, and round $round changed nothing.")"
 }
 
+# Removes the logs and run folders older than KEEP_DAYS, by the UTC time their names start with,
+# except a run folder with saved work: a base.txt anywhere in it (a stop's, in the folder itself,
+# or an abandoned round's, in abandoned-<round id>/). Their PRs name them for restoring the work,
+# so they stay until the user removes them. Run after the lock, so a run that exits on it
+# removes nothing.
+clean_old() {
+  local cutoff f name gone=0
+  cutoff=$(date -u -d "-$KEEP_DAYS days" +%Y-%m-%dT%H-%M-%SZ)
+  for f in "$state/logs"/* "$state/runs"/*; do
+    name=${f##*/}
+    [[ $name =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}Z ]] || continue
+    [[ ${BASH_REMATCH[0]} < "$cutoff" ]] || continue
+    if [ -d "$f" ]; then
+      [ -z "$(find "$f" -name base.txt -print -quit)" ] || continue
+      rm -rf "$f"
+    else
+      rm -f "$f"
+    fi
+    gone=$((gone + 1))
+  done
+  [ "$gone" -eq 0 ] || log "removed $gone logs and run folders older than $KEEP_DAYS days"
+}
+
 # ---- Main ----------------------------------------------------------------------------------
 
 if [ "${1:-}" = check ]; then
@@ -2081,9 +2104,6 @@ stamp=$(date -u +%Y-%m-%dT%H-%M-%SZ)-$$
 mkdir -p "$state/logs"
 log_file=$state/logs/$stamp.log
 exec > >(tee -a "$log_file") 2>&1
-# Keep the newest logs only.
-# shellcheck disable=SC2012 # the logs' names are the runner's own timestamps
-ls -1 "$state/logs" | sort | head -n -"$KEEP_LOGS" | while read -r f; do rm -f "$state/logs/$f"; done
 run=$state/runs/$stamp
 mkdir -p "$run"
 agent_files=$run/agent-files
@@ -2097,6 +2117,7 @@ if ! flock -n 9; then
   log "another run holds the lock: exiting"
   exit 0
 fi
+clean_old
 
 log "checking the setup"
 setup_checks || fail "the setup check failed: see above, or run scripts/agent-run.sh check"

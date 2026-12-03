@@ -1,0 +1,13 @@
+# Starts the runner 5 minutes after boot, then 15 minutes after each run ends. A template, like
+# the service: scripts/agent-timer.sh install writes it. See "The timer" in
+# docs/features/0007-agent-runner.md.
+
+[Unit]
+Description=jd-cookie-agent: run the runner every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=15min
+
+[Install]
+WantedBy=timers.target
