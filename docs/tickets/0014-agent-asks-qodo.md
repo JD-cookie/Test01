@@ -248,7 +248,7 @@ Built 2026-12-02 on the branch `0014-agent-asks-qodo`, by Claude Code (claude-op
 
 **Acceptance checks:**
 1. to 5. Pass: `ok 16` to `ok 20` in `scripts/test/agent-run.test.sh` (2026-12-02), with the changed checks 10, 11, 13, and 14 (`ok 10` to `ok 14`).
-6. `npm run check`: NPM-CHECK-RESULT
+6. `npm run check` exits 0 in the builder's worktree on 33c5853 (2026-12-03, 20 min 47 s; the scripts suite is most of it), and the pre-commit hook ran the scripts suite on both commits. CI on the PR's head: see the PR.
 
 **The agents' review** (`main`'s `scripts/agent-review.sh`, exit 0, on 19629fd): all five finished. Codex (gpt-6.1-sol) 0 findings, Claude Code 9, opencode glm-5.3 4, kimi-k3.1-pro 4, deepseek-v4-pro 1. 18 findings: 14 kept (9 fixes), 4 answered, 0 dropped:
 - **A skip or a notice outranked Qodo's review in a record** (Claude 3, kimi 1): kept. A "judged trivial" reply to another login's request, or a billing notice, after Qodo's review of the asked head would make the record `skip`, and stop the second request. Fixed: the review wins; a case in check 17.
