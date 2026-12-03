@@ -113,3 +113,5 @@ One row per reviewer per round. **Kept** findings were fixed in the doc or turne
 | 2026-12-02 | The runner asks Qodo to review its PRs | 4 | opencode | ollama-cloud/deepseek-v4-pro | 2 | 0 | 0 |
 | 2026-12-03 | Start the runner on a timer | 1 | Codex | gpt-6.1-sol | 5 | 0 | 0 |
 | 2026-12-03 | Start the runner on a timer | 1 | opencode | ollama-cloud/kimi-k3.1-pro | 8 | 0 | 0 |
+| 2026-12-03 | Start the runner on a timer | 2 | Codex | gpt-6.1-sol | 1 | 0 | 0 |
+| 2026-12-03 | Start the runner on a timer | 2 | opencode | ollama-cloud/kimi-k3.1-pro | 4 | 0 | 0 |
