@@ -42,7 +42,7 @@ The spec and the history of how it was built are kept apart:
 | 0001 | [Accounts: sign up, log in, stay logged in, log out](features/0001-accounts.md) | Implemented |
 | 0002 | [Rate limiting of login and signup](features/0002-rate-limiting.md) | Implemented |
 | 0003 | [A skill that gets a ticket ready to build](features/0003-refine-ticket-skill.md) | Implemented |
-| 0007 | [A runner that builds a ready ticket into a PR](features/0007-agent-runner.md) | Implemented (parts 1 to 3 of 4) |
+| 0007 | [A runner that builds a ready ticket into a PR](features/0007-agent-runner.md) | Implemented |
 | 0008 | [The ticket system: statuses, claims, and blockers](features/0008-ticket-system.md) | Implemented |
 | 0010 | [Agent reviews of a PR on our subscriptions](features/0010-agent-pr-reviews.md) | Implemented |
 
@@ -94,3 +94,4 @@ A ticket's design doc is written in `backlog/` and moves to `tickets/` in the PR
 - 0010: Agent reviews of a PR on our subscriptions ([ticket](tickets/0010-agent-pr-reviews.md))
 - 0013: The runner reviews its PRs with our agents ([ticket](tickets/0013-agent-review-rounds.md))
 - 0014: The runner asks Qodo to review its PRs ([ticket](tickets/0014-agent-asks-qodo.md))
+- 0015: Start the runner on a timer ([ticket](tickets/0015-agent-timer.md))
