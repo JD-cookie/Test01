@@ -3050,6 +3050,16 @@ comment stranger "/agentic_review" 40 >/dev/null
 comment "$QODO" "Qodo did not complete this review — the change was judged trivial. SKIP-TEXT" 30 >/dev/null
 run_runner
 expect "a skip after a stranger's later request: the owner's request is still pending" bash -c "[ '$rc' = 0 ] && grep -q 'is pending' '$T/out' && ! grep -q '^comment' '$T/calls/seq'"
+# The owner's request, Qodo's skip, and a stranger's request, all in the same second, in that
+# order: the skip came before the stranger's request, so it answers the owner's.
+review_setup
+ci_green "$H"
+reviewed_round
+comment JD-cookie "/agentic_review" 50 >/dev/null
+comment "$QODO" "Qodo did not complete this review — the change was judged trivial. SKIP-TEXT" 50 >/dev/null
+comment stranger "/agentic_review" 50 >/dev/null
+run_runner
+expect "a skip in the same second as a later request, before it: the owner's request is recorded skip" [ "$(marker_starting "Qodo didn't review" | jq -r .result)" = skip ]
 # No answer, the request 61 minutes old: the record says none, and Ready with its line.
 review_setup
 ci_green "$H"

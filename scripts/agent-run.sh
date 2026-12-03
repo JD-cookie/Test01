@@ -915,9 +915,11 @@ def qodo_busy: (.body // "") | contains("Qodo is busy working");
 def qodo_summary: (.body // "") | contains("<h3>PR Summary by Qodo</h3>");
 def pushes: map(select(.activity_type == "push" or .activity_type == "force_push" or .activity_type == "branch_creation"));
 def qodo_records($bot): [marked($bot)[] | select(.m.qodo != null)];
-# When the window of the request $r ends: the next request on the PR, by any login, or null. A skip or a
-# notice after it answers that request, not $r.
-def window_end($r): [.[] | select(is_request and ([.created_at, .id] > [$r.created_at, $r.id])) | .created_at] | min;
+# When the window of the request $r ends: the next request on the PR, by any login, as [created_at,
+# id], or null. A skip or a notice after it answers that request, not $r. Ids order comments posted
+# in the same second.
+def window_end($r): [.[] | select(is_request and ([.created_at, .id] > [$r.created_at, $r.id])) | [.created_at, .id]] | min;
+def before_end($end): $end == null or ([.created_at, .id] < $end);
 def counted($owner; $bot):
   [.[] | select(is_request and (.user.login == $owner or .user.login == $bot)) | {id, created_at}] as $on
   | ($on + [qodo_records($bot)[] | {id: .m.qodo, created_at: .m.at} | . as $x | select(all($on[]; .id != $x.id))])
@@ -1068,7 +1070,7 @@ qodo_pending() {
          else
            ([$act[0] | pushes[] | select(.timestamp <= $r.created_at)] | sort_by(.timestamp) | last | .after?) as $at
            | ($all | window_end($r)) as $end
-           | any($all[]; .user.login == $q and .created_at >= $r.created_at and ($end == null or .created_at < $end) and qodo_skip) as $skip
+           | any($all[]; .user.login == $q and .created_at >= $r.created_at and before_end($end) and qodo_skip) as $skip
            | ([$all[] | select(.user.login == $q and qodo_review and .updated_at >= $r.created_at and $at != null
                  and ((.body // "") | contains("<!-- https://github.com/" + $repo + "/commit/" + $at + " -->")))]
               | sort_by(.updated_at) | last) as $rev
@@ -1108,7 +1110,7 @@ record_qodo() {
       else
         ([$act[0] | pushes[] | select(.timestamp <= $r.created_at)] | sort_by(.timestamp) | last | .after?) as $at
         | ($all | window_end($r)) as $end
-        | ([$all[] | select(.user.login == $q and .created_at >= $r.created_at and ($end == null or .created_at < $end) and qodo_skip)]
+        | ([$all[] | select(.user.login == $q and .created_at >= $r.created_at and before_end($end) and qodo_skip)]
            | sort_by(.created_at, .id) | first) as $skip
         | ([$all[] | select(.user.login == $q and qodo_review and .updated_at >= $r.created_at and $at != null
               and ((.body // "") | contains("<!-- https://github.com/" + $repo + "/commit/" + $at + " -->")))]
