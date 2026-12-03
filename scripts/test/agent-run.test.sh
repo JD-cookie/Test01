@@ -3040,6 +3040,16 @@ later 660
 reset_calls
 run_runner
 expect "a review, then a skip: the record says review" [ "$(marker_starting "Qodo reviewed" | jq -r '"\(.result) \(.answer)"')" = "review $q" ]
+# The owner's request, then a stranger's, and a skip after the stranger's: the skip answers the
+# stranger's request, so the owner's is still pending (no record, nothing posted).
+review_setup
+ci_green "$H"
+reviewed_round
+comment JD-cookie "/agentic_review" 50 >/dev/null
+comment stranger "/agentic_review" 40 >/dev/null
+comment "$QODO" "Qodo did not complete this review — the change was judged trivial. SKIP-TEXT" 30 >/dev/null
+run_runner
+expect "a skip after a stranger's later request: the owner's request is still pending" bash -c "[ '$rc' = 0 ] && grep -q 'is pending' '$T/out' && ! grep -q '^comment' '$T/calls/seq'"
 # No answer, the request 61 minutes old: the record says none, and Ready with its line.
 review_setup
 ci_green "$H"
@@ -3253,6 +3263,7 @@ later 60
 reset_calls
 run_runner
 expect "Ready: a later run on the same head posts nothing" quiet
+expect "Ready: a later run doesn't run the second-request test again" [ ! -e "$(run_dir)/qodo-test.out" ]
 result 20 "Ready, with a line on Qodo's review"
 
 [ "$failures" -eq 0 ] || exit 1

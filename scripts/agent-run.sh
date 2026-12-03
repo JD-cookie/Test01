@@ -915,6 +915,9 @@ def qodo_busy: (.body // "") | contains("Qodo is busy working");
 def qodo_summary: (.body // "") | contains("<h3>PR Summary by Qodo</h3>");
 def pushes: map(select(.activity_type == "push" or .activity_type == "force_push" or .activity_type == "branch_creation"));
 def qodo_records($bot): [marked($bot)[] | select(.m.qodo != null)];
+# When the window of the request $r ends: the next request on the PR, by any login, or null. A skip or a
+# notice after it answers that request, not $r.
+def window_end($r): [.[] | select(is_request and ([.created_at, .id] > [$r.created_at, $r.id])) | .created_at] | min;
 def counted($owner; $bot):
   [.[] | select(is_request and (.user.login == $owner or .user.login == $bot)) | {id, created_at}] as $on
   | ($on + [qodo_records($bot)[] | {id: .m.qodo, created_at: .m.at} | . as $x | select(all($on[]; .id != $x.id))])
@@ -1064,7 +1067,8 @@ qodo_pending() {
          elif any($rep[0][]; .on_branch and (.abandoned | not) and .m.cutoff > $r.created_at) then "free"
          else
            ([$act[0] | pushes[] | select(.timestamp <= $r.created_at)] | sort_by(.timestamp) | last | .after?) as $at
-           | any($all[]; .user.login == $q and .created_at >= $r.created_at and qodo_skip) as $skip
+           | ($all | window_end($r)) as $end
+           | any($all[]; .user.login == $q and .created_at >= $r.created_at and ($end == null or .created_at < $end) and qodo_skip) as $skip
            | ([$all[] | select(.user.login == $q and qodo_review and .updated_at >= $r.created_at and $at != null
                  and ((.body // "") | contains("<!-- https://github.com/" + $repo + "/commit/" + $at + " -->")))]
               | sort_by(.updated_at) | last) as $rev
@@ -1103,7 +1107,9 @@ record_qodo() {
     | if $r == null or any(qodo_records($bot)[]; .m.qodo == $r.id) then empty
       else
         ([$act[0] | pushes[] | select(.timestamp <= $r.created_at)] | sort_by(.timestamp) | last | .after?) as $at
-        | ([$all[] | select(.user.login == $q and .created_at >= $r.created_at and qodo_skip)] | sort_by(.created_at, .id) | first) as $skip
+        | ($all | window_end($r)) as $end
+        | ([$all[] | select(.user.login == $q and .created_at >= $r.created_at and ($end == null or .created_at < $end) and qodo_skip)]
+           | sort_by(.created_at, .id) | first) as $skip
         | ([$all[] | select(.user.login == $q and qodo_review and .updated_at >= $r.created_at and $at != null
               and ((.body // "") | contains("<!-- https://github.com/" + $repo + "/commit/" + $at + " -->")))]
            | sort_by(.updated_at) | last) as $rev
@@ -1642,7 +1648,12 @@ review_round() {
     if [ "$(jq -r .green "$gh_dir/ci.json")" != true ]; then
       stop_on_pr "$head" "$(reason_file "CI still fails, and round $round changed nothing.")"
     fi
-    # The Qodo step, on the read step 3 collected from.
+    # The Qodo step, on the read step 3 collected from. Once Ready names the head, it has decided:
+    # nothing more to ask or post, and no test to run again.
+    if ready_in_read; then
+      log "nothing new on PR #$pr, which is ready for review by the user"
+      exit 0
+    fi
     log "nothing new on PR #$pr: the Qodo step"
     qodo_decide
     case $qodo_do in
@@ -1816,14 +1827,15 @@ counted_requests() {
 
 # The second-request test (ticket 0012's, as next-ticket step 4 has it), in the clone at the
 # PR's head, against the reviewed commit $1. Returns 0 when code outside docs/ changed after it,
-# 1 when none did, and 2 when the test itself failed (a fetch, or the commit isn't in the clone).
+# 1 when none did, and 2 when the test itself failed (the commit isn't in the clone, or git's merge
+# or diff failed). A failed fetch exits the run (1), so the next run tries again.
 # What a merge of main brings doesn't count: the head is compared with Git's own merge of the
 # reviewed commit and the newest main commit the head contains. Output: $run/qodo-test.out.
 qodo_test() {
   local rc=0
+  git_c fetch -q origin || fail "couldn't fetch origin"
   (
     r=$1
-    git_c fetch -q origin || exit 2
     has_commit "$r" || { echo "The reviewed commit $r isn't in the clone."; exit 2; }
     base=$(git_c merge-base HEAD origin/main) || exit 2
     st=0
@@ -1930,10 +1942,14 @@ qodo_ready() {
   post_ready "$line"
 }
 
-# Whether "Ready for review by the user." names the head, from a new read of the comments.
+# Whether "Ready for review by the user." names the head: in the run's read of the comments, or in
+# a new read.
+ready_in_read() {
+  jq -e --arg h "$head" --arg bot "$BOT_LOGIN" "$JQ_LIB"'any(marked($bot)[]; .m.ready == $h)' "$gh_dir/comments.json" >/dev/null
+}
 ready_posted() {
   read_comments
-  jq -e --arg h "$head" --arg bot "$BOT_LOGIN" "$JQ_LIB"'any(marked($bot)[]; .m.ready == $h)' "$gh_dir/comments.json" >/dev/null
+  ready_in_read
 }
 
 # Posts "Ready for review by the user." once per head commit, with the line $1 after it.

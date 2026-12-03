@@ -264,3 +264,10 @@ Built 2026-12-02 on the branch `0014-agent-asks-qodo`, by Claude Code (claude-op
 - **Ready's Qodo line can go stale on the same head** (Claude 4): answered: Ready is once per head, as before; a later answer on the same head is recorded in its own comment, and handled in a round.
 - **Requests on PRs open before this change** (Claude 5): answered: no runner PR is open, and none has been (the runner's first real run is part 4's).
 - **An owner comment between step 3's read and the ask** (kimi 3): answered: it isn't lost: the next run's step 3 collects it (it's after the cutoff), and runs a round once the request settles. The window is seconds, as with the request count.
+
+**Qodo's review** (`next-ticket` step 4):
+- **Request 1:** 7366848897, 2026-12-03T03:42:27Z, by JD-cookie, on edc87d1 (CI green, up to date with `main`, our agents' review done). Qodo's "busy working" comment (7366852389, 03:42Z) was deleted when it answered.
+- **Its answer:** review comment 7366913540, 03:46:05Z, marker edc87d1 (the reviewed commit). 3 findings, all kept and fixed:
+  1. **The test ran again on every run after Ready** (bug): `qodo_decide` ran it before anything checked Ready, so a failed test would stop a PR already marked ready; the agents' review fix covered only `qodo_ready`. Fixed: once Ready names the head, step 4 exits before the Qodo step; check 20 checks that no test ran.
+  2. **A failed fetch in the test stopped the PR for help** (bug): it exited 2. Fixed: the fetch comes before the test and fails the run (exit 1), so the next run tries again; exit 2 is for the test itself.
+  3. **Another login's skip ended the wait on a counted request:** a skip after a later request by any login answers that request (ticket 0012's windows), not the counted one. Fixed: a skip or a notice settles a request, and is its record's result, only before the next request on the PR; a case in check 17. The review comment's rule is unchanged: its marker names the head the request asked about.
