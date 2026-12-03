@@ -1,6 +1,6 @@
 # The runner asks Qodo to review its PRs
 
-Status: designed (2026-12-02).
+Status: ready (2026-12-02), as ticket 0014. In the PR that builds it, it moves to `docs/tickets/` (ticket 0006's layout), and that PR edits the runner's spec doc, `docs/features/0007-agent-runner.md`, in place.
 
 This is part 3 of the runner:
 1. [A runner that builds a ready ticket into a PR](../features/0007-agent-runner.md), ticket 0007: the runner, run by hand. Built.
@@ -219,6 +219,7 @@ Refined 2026-12-01/02 by Claude Code (claude-opus-5-5).
   - Restatements: both match.
   - opencode, two minor (kept, fixed): the record in step 2 was placed "before CI's wait", but `scripts/agent-run.sh:1308` waits for CI first, then checks the request; and the `Qodo reviewed` line didn't say it also applies with two requests. Done: both reworded.
   - Dropped: 0.
+- **Approved by the user:** 2026-12-02.
 
 ## Decisions made for this ticket
 
