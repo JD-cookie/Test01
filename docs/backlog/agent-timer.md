@@ -222,6 +222,8 @@ Refined 2026-12-03 by Claude Code (claude-opus-5-5).
   - opencode 1 (blocking): drop-ins (`jd-cookie-agent.service.d/override.conf`) can change `ExecStart`, the schedule, or the cap while `status` says `the units match`. Evidence: line 101 compares only the two unit files. Ran: `systemctl --user show -p DropInPaths` on this machine's user units prints nothing; no `service.d/` folders here, though some distros ship one. Done: fixed, `status` counts drop-ins named for our units, prints others; two cases. `install` and `uninstall` leave them, since they may be the user's.
   - opencode 2 (blocking): `status` and `uninstall` find `bin/` from the shell's `XDG_DATA_HOME`, while the service has `install`'s, so with another value they'd read or remove the wrong one. Evidence: line 59 (`bin` is `${XDG_DATA_HOME:-…}/jd-cookie-agent/bin/`), line 74 ("resolved when `install` runs"); only `XDG_RUNTIME_DIR` was checked. Done: fixed, `install`, `uninstall`, and `status` stop when the installed service's XDG lines differ from the shell's; a case.
   - Dropped: 0.
+- **Reviews stopped after round 7:** the skill asks the user how to go on after five rounds that still have blocking findings. After rounds 5 and 6, the user chose another round. After round 7, whose two findings were fixed, the user chose to stop and mark it ready (2026-12-03). Round 7 had no findings on round 6's fixes; round 7's own fixes have their acceptance cases and get the build's reviews.
+- **Approved by the user:** 2026-12-03.
 
 ## Decisions made for this ticket
 
