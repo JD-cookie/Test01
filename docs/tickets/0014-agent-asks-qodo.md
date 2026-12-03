@@ -1,12 +1,14 @@
 # The runner asks Qodo to review its PRs
 
-Status: ready (2026-12-02), as ticket 0014. In the PR that builds it, it moves to `docs/tickets/` (ticket 0006's layout), and that PR edits the runner's spec doc, `docs/features/0007-agent-runner.md`, in place.
+Status: built (2026-12-02), as ticket 0014, by Claude Code (claude-opus-5-5) in a session with the user (claim `a9140e23`, `claude-00cb8987`).
+
+**Spec docs changed:** [0007-agent-runner.md](../features/0007-agent-runner.md) (the Qodo step, the records, and the review step's steps 2, 4, 5, and 10, edited in place), [docs/devops.md](../devops.md) ("The runner" and "Code review"), [docs/README.md](../README.md) (the runner's row).
 
 This is part 3 of the runner:
 1. [A runner that builds a ready ticket into a PR](../features/0007-agent-runner.md), ticket 0007: the runner, run by hand. Built.
-2. [The runner reviews its PRs with our agents](../tickets/0013-agent-review-rounds.md), ticket 0013: the review step. Built. **Blocks this one.**
+2. [The runner reviews its PRs with our agents](0013-agent-review-rounds.md), ticket 0013: the review step. Built. **Blocks this one.**
 3. **This one:** the runner asks Qodo for its review, by ticket 0012's rules.
-4. [Start the runner on a timer](agent-timer.md): blocked by all three.
+4. [Start the runner on a timer](https://github.com/JD-cookie/Test01/blob/6930ade0db9fed03101245377fe3c79690e7bdcf/docs/backlog/agent-timer.md): blocked by all three.
 
 Terms, records, and steps are the runner's spec's ([0007-agent-runner.md](../features/0007-agent-runner.md): "Concepts", "The runner's records", "Review step"). A request, Qodo's answer, the second request, and the test for it are ticket 0012's ("Code review" in [docs/devops.md](../devops.md), and `next-ticket` step 4, "Ask Qodo once"). This doc only adds to them, and changes the spec in place.
 
@@ -230,3 +232,47 @@ Refined 2026-12-01/02 by Claude Code (claude-opus-5-5).
 - **Q4, no Qodo review is the user's call, without `needs-help`** (2026-12-02): a skip, a notice, or no answer within 60 minutes isn't asked again (0012), and there's nothing to fix by hand, so the runner says so in the Ready comment instead of stopping.
 - **Q5, other logins' requests aren't counted** (2026-12-02): 0013 already doesn't wait for them; counting them would let anyone on the public repo use up the PR's two requests, and stopping for each would let them stop the runner.
 - **Q6, a Qodo record per request** (2026-12-02): Qodo rewrites its review comment's commit marker on every push (PR #33), so what it reviewed, and whether it answered within the hour, must be written down when the answer comes. A visible comment also tells the user, as 0012 asks.
+
+## Delivery and review
+
+Built 2026-12-02 on the branch `0014-agent-asks-qodo`, by Claude Code (claude-opus-5-5), in a session with the user. The claim was made by name (`scripts/ticket.sh claim 0014-agent-asks-qodo claude-00cb8987`, claim `a9140e23`), in a worktree of its own, so the user's uncommitted files in the main checkout stayed untouched.
+
+**Changed from the version marked ready,** decided in the build and written into the runner's spec:
+- The request is posted like every other comment of the runner's (`gh api -X POST …/issues/<n>/comments --input <file>`, the body exactly `/agentic_review`), not with `-f body=`: one way to post keeps the tests' `gh` stub small.
+- In "Ask", the head is checked against `origin/<branch>` after a fetch, not the PR's `head.sha`, as every other check of the head in the review step does.
+- The record is added to the run's read of the comments as posted (its id from GitHub's answer, its time the read's), not taken from GitHub's whole answer.
+- From our agents' review (below): in a record, a review of the head the request asked about wins over a skip or a notice (the order in "Steps 1 and 2" above had the skip first); "Ask" checks again that the branch is up to date with `main` after its own fetch; step 5's stop says so when the only reason for the round is that the branch is behind `main`; and once `Ready for review by the user.` names the head, the Qodo step doesn't run the test again.
+- "Git 2.38 or later, which `check` already needs for 0010's script" above is wrong: neither `check` nor 0010's script checks Git's version, and 0010's script doesn't use `merge-tree`. With an older Git, the test exits 2, and the run stops for help with its output (the runner's spec says so).
+- Check 18's conflict case conflicts in `src/file.txt`, the file the tests' build commit changes, not `scripts/x.sh`.
+- The existing cases that expected `Ready for review by the user.` from the round's own run now expect the request from the next run (checks 11, 13, and 14), or get a request already answered first (check 13's abandoned commit, and check 14's "main moved on"), so they still test what they did. The stop's held push in check 13 also checks that the record comes before the push.
+
+**Acceptance checks:**
+1. to 5. Pass: `ok 16` to `ok 20` in `scripts/test/agent-run.test.sh` (2026-12-02), with the changed checks 10, 11, 13, and 14 (`ok 10` to `ok 14`).
+6. `npm run check` exits 0 in the builder's worktree on 33c5853 (2026-12-03, 20 min 47 s; the scripts suite is most of it), and the pre-commit hook ran the scripts suite on both commits. CI on the PR's head: see the PR.
+
+**The agents' review** (`main`'s `scripts/agent-review.sh`, exit 0, on 19629fd): all five finished. Codex (gpt-6.1-sol) 0 findings, Claude Code 9, opencode glm-5.3 4, kimi-k3.1-pro 4, deepseek-v4-pro 1. 18 findings: 14 kept (9 fixes), 4 answered, 0 dropped:
+- **A skip or a notice outranked Qodo's review in a record** (Claude 3, kimi 1): kept. A "judged trivial" reply to another login's request, or a billing notice, after Qodo's review of the asked head would make the record `skip`, and stop the second request. Fixed: the review wins; a case in check 17.
+- **"Ask" didn't check `main` again after its own fetch** (Claude 6, kimi 2): kept. `main` moving in the seconds between step 4's fetch and the ask's would ask on a branch behind it, against ticket 0012. Fixed: the ask exits, and the next run merges `main` in a round; a case in check 16 (the PR read now comes before the fetch, so the test's hook can move `main` there).
+- **Five rounds, then a round only to merge `main`, stopped with "still has findings"** (Claude 1): kept, as a wrong message. The round counts, as every round does (rule 1, and Q3's 5 per request), but the stop now says the branch is behind `main` and Qodo is asked after a round merges it; a case in check 16.
+- **A failed count again read as "someone asked meanwhile"** (Claude 7): kept. `fail` inside `$( )` in a test only left the subshell. Fixed: the count goes to a variable first.
+- **The test ran on every run after Ready** (Claude 8): kept. Fixed: the Qodo step returns first when Ready names the head.
+- **`docs/README.md` had no Changes line for 0014** (glm 1, kimi 4): kept, added.
+- **"Git 2.38, which `check` already needs"** (glm 3): kept: the claim was wrong. Corrected above and in the spec.
+- **The test file's header** didn't name checks 16 to 20 (glm 4): kept, fixed.
+- **The Delivery and review section was unfinished** (Claude 9, glm 2, deepseek 1): kept: filled in here before the PR.
+- **A user push before the record makes it `none`** (Claude 2): answered: the design's known gap (a user push while a request is pending); the runner holds its own pushes.
+- **Ready's Qodo line can go stale on the same head** (Claude 4): answered: Ready is once per head, as before; a later answer on the same head is recorded in its own comment, and handled in a round.
+- **Requests on PRs open before this change** (Claude 5): answered: no runner PR is open, and none has been (the runner's first real run is part 4's).
+- **An owner comment between step 3's read and the ask** (kimi 3): answered: it isn't lost: the next run's step 3 collects it (it's after the cutoff), and runs a round once the request settles. The window is seconds, as with the request count.
+
+**Qodo's review** (`next-ticket` step 4):
+- **Request 1:** 7366848897, 2026-12-03T03:42:27Z, by JD-cookie, on edc87d1 (CI green, up to date with `main`, our agents' review done). Qodo's "busy working" comment (7366852389, 03:42Z) was deleted when it answered.
+- **Its answer:** review comment 7366913540, 03:46:05Z, marker edc87d1 (the reviewed commit). 3 findings, all kept and fixed:
+  1. **The test ran again on every run after Ready** (bug): `qodo_decide` ran it before anything checked Ready, so a failed test would stop a PR already marked ready; the agents' review fix covered only `qodo_ready`. Fixed: once Ready names the head, step 4 exits before the Qodo step; check 20 checks that no test ran.
+  2. **A failed fetch in the test stopped the PR for help** (bug): it exited 2. Fixed: the fetch comes before the test and fails the run (exit 1), so the next run tries again; exit 2 is for the test itself.
+  3. **Another login's skip ended the wait on a counted request:** a skip after a later request by any login answers that request (ticket 0012's windows), not the counted one. Fixed: a skip or a notice settles a request, and is its record's result, only before the next request on the PR; a case in check 17. The review comment's rule is unchanged: its marker names the head the request asked about.
+- **Between the two requests:** Qodo edited 7366913540 on its own at 04:53:18Z, after the push of a124794, to mark all 3 findings resolved and to name a124794 in its marker, with no request (the self-edit this ticket records from PR #33). Not an answer: request 1 was already answered.
+- **Request 2, the last:** 7368273190, 2026-12-03T05:00:26Z, by JD-cookie, on a124794 (CI green, up to date with `main`; the second-request test against edc87d1 exited 0: code outside `docs/` changed). A "busy working" comment (7368278030) came first.
+- **Its answer:** 7366913540 edited at 05:03:48Z, marker a124794 (the reviewed commit), with one new finding, kept and fixed:
+  1. **A skip in the same second as a later request was left out of the window** (bug): `window_end` returned only the next request's time, so with the owner's request, Qodo's skip, and a stranger's request in one second, the skip didn't count, and the request would end as `none`. Fixed: the window's end and the skip are compared as `[created_at, id]` (comment ids grow with time); a case in check 17, which fails on the code before the fix.
+- **Not reviewed by Qodo:** that last fix (scripts and its test), since a third request is never made.
