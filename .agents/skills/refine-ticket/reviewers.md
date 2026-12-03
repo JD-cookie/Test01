@@ -115,3 +115,5 @@ One row per reviewer per round. **Kept** findings were fixed in the doc or turne
 | 2026-12-03 | Start the runner on a timer | 1 | opencode | ollama-cloud/kimi-k3.1-pro | 8 | 0 | 0 |
 | 2026-12-03 | Start the runner on a timer | 2 | Codex | gpt-6.1-sol | 1 | 0 | 0 |
 | 2026-12-03 | Start the runner on a timer | 2 | opencode | ollama-cloud/kimi-k3.1-pro | 4 | 0 | 0 |
+| 2026-12-03 | Start the runner on a timer | 3 | Codex | gpt-6.1-sol | 0 | 0 | 0 |
+| 2026-12-03 | Start the runner on a timer | 3 | opencode | ollama-cloud/kimi-k3.1-pro | 3 | 0 | 0 |
