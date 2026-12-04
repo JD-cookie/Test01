@@ -1,0 +1,20 @@
+# One run of the runner, from the copy that scripts/agent-timer.sh install made of origin/main.
+# A template: install fills in the placeholders in double braces, and writes the unit to the folder the
+# user's systemd reads. See "The timer" in docs/features/0007-agent-runner.md.
+
+[Unit]
+Description=jd-cookie-agent: one run of the runner (scripts/agent-run.sh)
+
+[Service]
+Type=oneshot
+ExecStart={{BIN}}/scripts/agent-run.sh
+# A cap on the whole run: the longest, a review round, is about 4 hours and 10 minutes.
+TimeoutStartSec=5h
+# The folders and tools install checked. A user service has HOME, USER, XDG_RUNTIME_DIR, and a
+# default PATH, but not these.
+Environment="PATH={{PATH}}"
+Environment="XDG_CONFIG_HOME={{XDG_CONFIG_HOME}}"
+Environment="XDG_DATA_HOME={{XDG_DATA_HOME}}"
+Environment="XDG_STATE_HOME={{XDG_STATE_HOME}}"
+# The folder the runner hides from the agent: gh's, as in the shell install ran from.
+Environment="GH_CONFIG_DIR={{GH_CONFIG_DIR}}"

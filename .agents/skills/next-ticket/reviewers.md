@@ -42,3 +42,8 @@ A reviewer that didn't finish gets its status and no counts (leave them empty).
 | 2026-12-03 | 0014-agent-asks-qodo | 19629fd | opencode-glm-5.3 | ollama-cloud/glm-5.3 | finished | 4 | 0 | 0 | 2 |
 | 2026-12-03 | 0014-agent-asks-qodo | 19629fd | opencode-kimi-k3.1-pro | ollama-cloud/kimi-k3.1-pro | finished | 3 | 1 | 0 | 0 |
 | 2026-12-03 | 0014-agent-asks-qodo | 19629fd | opencode-deepseek-v4-pro | ollama-cloud/deepseek-v4-pro | finished | 1 | 0 | 0 | 0 |
+| 2026-12-04 | 0015-agent-timer | a481708 | codex | gpt-6.1-sol | finished | 0 | 0 | 0 | 0 |
+| 2026-12-04 | 0015-agent-timer | a481708 | claude | default | finished | 8 | 0 | 0 | 8 |
+| 2026-12-04 | 0015-agent-timer | a481708 | opencode-glm-5.3 | ollama-cloud/glm-5.3 | failed (exit 1) | - | - | - | - |
+| 2026-12-04 | 0015-agent-timer | a481708 | opencode-kimi-k3.1-pro | ollama-cloud/kimi-k3.1-pro | failed (exit 1) | - | - | - | - |
+| 2026-12-04 | 0015-agent-timer | a481708 | opencode-deepseek-v4-pro | ollama-cloud/deepseek-v4-pro | failed (exit 1) | - | - | - | - |
