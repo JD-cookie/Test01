@@ -1,10 +1,12 @@
 # Delete expired session rows
 
-Status: **ready**, 2026-11-18, as ticket 0004. It moves to `docs/tickets/` in the PR that builds it, which edits the spec docs `docs/features/0001-accounts.md` and `docs/devops.md` in place (ticket 0006's layout).
+Status: built (2026-12-04), as ticket 0004, by the runner's agent, Claude Code (claude-opus-5-5), started by `scripts/agent-run.sh` (claim `2c4e7f20`, `runner-49e67a9555ee`).
+
+**Spec docs changed:** [0001-accounts.md](../features/0001-accounts.md) (the sessions table's index, "Deleting expired sessions" under the data model, the known gap removed from Security, the implementation map), [docs/devops.md](../devops.md) ("Database changes": the migration lock, the recheck, and the busy timeout).
 
 ## Summary
 
-Sessions expire 30 days after login (see [0001](../features/0001-accounts.md#data-model)), and an expired token is already rejected with `401`. But its row stays in `sessions` forever. This feature deletes expired rows on a schedule, so the table only holds sessions that can still be used. It's housekeeping: nothing changes for users or for the API.
+Sessions expire 30 days after login (see [0001](../features/0001-accounts.md)), and an expired token is already rejected with `401`. But its row stays in `sessions` forever. This feature deletes expired rows on a schedule, so the table only holds sessions that can still be used. It's housekeeping: nothing changes for users or for the API.
 
 It's for whoever runs the server: today every login adds a row, and only a logout deletes one, so expired rows are never removed. A lookup by token never needs them. What doesn't change: how long a session lasts, how tokens are checked, logout, and every response the API gives.
 
@@ -62,7 +64,7 @@ A database created without WAL mode can't be used for this: a child's `PRAGMA jo
 
 Without the parent holding the lock, today's runner still failed 3 times out of 3, but which way depends on timing. So acceptance check 9 holds the lock until both children have started: each one writes `start` synchronously just before `openDb`, and then blocks on the lock (probed: the child wrote `start` at 23 ms, the parent committed at 224 ms, the child finished at 252 ms).
 
-This only covers SQLite. The server still supports one instance per database ([devops.md](../devops.md#environments)). Running migrations once per deploy, instead of at each instance's startup, belongs to the staging and production database item in the backlog.
+This only covers SQLite. The server still supports one instance per database ([devops.md](../devops.md), "Environments"). Running migrations once per deploy, instead of at each instance's startup, belongs to the staging and production database item in the backlog.
 
 ## Security and configuration
 
@@ -78,10 +80,10 @@ None. No settings, secrets, or accounts are needed.
 
 ## Implementation map
 
-- `server/src/db.ts`: migration 2 (the index); export `MIGRATIONS`, so tests can make a version-1 database from migration 1's own SQL instead of a copy; and the runner's `BEGIN IMMEDIATE` with the `user_version` recheck and the busy timeout.
-- `server/src/sessions.ts` (new): `deleteExpiredSessions(db, now): number`, which returns the number of rows deleted; `runSweep(db, log)`, which calls it with the current time, logs the result, and catches and logs any error; and `SWEEP_INTERVAL_MS` (one hour).
+- `server/src/db.ts`: migration 2 (the index); `MIGRATIONS` exported (read-only), so tests can make a version-1 database from migration 1's own SQL instead of a copy; and the runner, now in `migrate()`: `BEGIN IMMEDIATE` with the `user_version` recheck inside the transaction, the 5-second busy timeout set when the database opens and set back to 0 after the loop. `openDb` closes the connection if opening or migrating fails.
+- `server/src/sessions.ts` (new): `deleteExpiredSessions(db, now: Date): number`, which returns the number of rows deleted; `runSweep(db, log)`, which calls it with the current time, logs the result, and catches and logs any error; `SWEEP_INTERVAL_MS` (one hour); and `SweepLog`, the two log calls it makes, which Fastify's `app.log` fits.
 - `server/src/app.ts`: in `buildApp`, the startup sweep, the hourly timer (`setInterval`, then `unref`), and clearing the timer in the existing `onClose` hook, before `db.close()`.
-- `server/test/`: tests for the acceptance checks below.
+- `server/test/sessions.test.ts` (new): the tests for acceptance checks 1 to 9.
 
 ## Acceptance checks
 
@@ -159,3 +161,24 @@ Decided by the user on 2026-11-18, in the refinement:
 - **Sweep at startup, then every hour, with a fixed interval and no setting.** The table grows by one row per login, so an hour is plenty, and a setting would be one more thing to document and test for no gain.
 - **Delete rows as soon as they expire, with no grace period.** Nothing reads expired rows: login and `/me` already reject them, and there's no audit log that uses them.
 - **The sweep goes in a new `server/src/sessions.ts`,** not in `app.ts`, which is already about 300 lines. `buildApp` only starts and stops it.
+
+## Delivery and review
+
+Built 2026-12-04 on the branch `0004-delete-expired-sessions` by the runner's agent, Claude Code (claude-opus-5-5), started by `scripts/agent-run.sh` with nobody to ask (claim `2c4e7f20`, `runner-49e67a9555ee`). This is the first ticket built by the timer, the real run of ticket [0015](0015-agent-timer.md)'s check 4.
+
+**Decided in the build** (small gaps, no change to the design):
+- `deleteExpiredSessions` takes `now` as a `Date` and formats it with `toISOString()` itself, so a caller can't pass a string in another format.
+- `openDb` closes its connection if a pragma or a migration throws, instead of leaving it open. A migration's `ROLLBACK` runs only if a transaction is open (`db.isTransaction`), so a `BEGIN IMMEDIATE` that times out reports its own error, not a failed rollback.
+- In check 9, each child imports `openDb` first, then writes `start`, then calls it, so the import's time isn't part of the overlap.
+
+**Acceptance checks** (each one's test is labelled with its number in `server/test/sessions.test.ts`):
+1. to 3. Pass: the `deleteExpiredSessions` tests, on an in-memory database.
+4. Pass: "the startup sweep deletes expired rows before the app is ready" and "a busy database at startup does not stop the server from starting" (the test holds `BEGIN IMMEDIATE` on its own connection while `buildApp` runs).
+5. Pass: "an expired token gets 401 before and after the sweep deletes its row", which also checks the `info` log of that sweep.
+6. Pass: "the hourly sweep uses the time of each sweep, survives a failure, and stops on close", with `mock.timers` on `setInterval` and `Date` only, from 2026-06-01T12:00Z.
+7. Pass: "runSweep logs a failure and never throws, logs a deletion, and is silent otherwise".
+8. Pass: "opening a version-1 database applies migration 2 and leaves no busy timeout".
+9. Pass: "two processes migrating the same database at once both succeed" (about 300 ms).
+10. `npm run check` passes in the agent's clone; the runner runs it again in its sandbox, and CI on the PR. 0001 no longer lists the gap, and `docs/devops.md`'s "Database changes" has the lock, the recheck, and the busy timeout.
+
+**Reviews, Qodo, and the real run of 0015's check 4:** recorded here by the user or a session once the runner comments `Ready for review by the user.`, as 0015's "Tasks for the user" says.

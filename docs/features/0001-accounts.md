@@ -153,7 +153,15 @@ Otherwise `401 UNAUTHENTICATED`, with the message "Your session has expired. Ple
 | token_hash | text, PK | SHA-256 hex digest of the token. The raw token is never stored. |
 | user_id | text, FK → users.id, on delete cascade | Indexed |
 | created_at | text, not null | ISO 8601 UTC |
-| expires_at | text, not null | created_at + 30 days. A fixed expiry that is not extended by use. |
+| expires_at | text, not null | created_at + 30 days. A fixed expiry that is not extended by use. Indexed (`sessions_expires_at`, migration 2), for the sweep. |
+
+**Deleting expired sessions.** A session is valid only while `expires_at > now`; an expired one is rejected with `401` whether or not its row still exists. Each server process deletes the expired rows on its own timer, once at startup and then every hour (`SWEEP_INTERVAL_MS`, a constant, not a setting):
+
+```sql
+DELETE FROM sessions WHERE expires_at <= :now
+```
+
+`:now` is the current time at each sweep, as an ISO 8601 UTC string (`Date.prototype.toISOString()`, the same format as `expires_at`), so comparing the strings compares the times. A sweep that deletes rows logs `info` `sessions: deleted N expired`; one that deletes nothing logs nothing. A failed sweep (a busy database, for example) logs `error` `sessions: sweep failed` with the error, and changes nothing else: the server keeps serving, and the next sweep tries again. Every instance sweeps with no coordination: a sweep is idempotent, so overlapping sweeps are harmless. The hourly timer is `unref`'d, so it doesn't keep the process alive, and it stops when the server closes, before the database does. Nothing can trigger a sweep from outside: there's no endpoint.
 
 ## Security
 
@@ -166,7 +174,6 @@ Otherwise `401 UNAUTHENTICATED`, with the message "Your session has expired. Ple
   - Email verification
   - Password reset
   - HTTPS for development and staging (they use plain HTTP on the local network; production builds require HTTPS, see [../devops.md](../devops.md))
-  - Deleting expired session rows (they're already rejected; this is housekeeping only)
 
 ## Configuration
 
@@ -174,8 +181,8 @@ This feature has no settings of its own. The settings for the server (`PORT`, `H
 
 ## Implementation map (current code)
 
-- Server: `server/src/app.ts` (routes, validation, errors), `server/src/crypto.ts` (hashing and tokens), `server/src/db.ts` (schema and migrations)
-- Server tests: `server/test/auth.test.ts`
+- Server: `server/src/app.ts` (routes, validation, errors), `server/src/crypto.ts` (hashing and tokens), `server/src/db.ts` (schema and migrations), `server/src/sessions.ts` (the expired-session sweep: `deleteExpiredSessions`, `runSweep`, `SWEEP_INTERVAL_MS`; `buildApp` in `app.ts` starts it and stops it on close)
+- Server tests: `server/test/auth.test.ts`, `server/test/sessions.test.ts`
 - App: `app/src/api.ts` (HTTP client, base-URL resolution), `app/src/session.tsx` (session state and persistence), `app/src/app/_layout.tsx` (route guards), `app/src/app/login.tsx`, `app/src/app/signup.tsx`, `app/src/app/(app)/index.tsx` (home)
 
 ## Acceptance checks
@@ -192,3 +199,4 @@ This feature has no settings of its own. The settings for the server (`PORT`, `H
 
 - Built before the backlog, in commit d5f3a9a. Its history is in git.
 - 0006: Keep the spec separate from the ticket history ([ticket](../tickets/0006-spec-and-tickets.md))
+- 0004: Delete expired session rows ([ticket](../tickets/0004-delete-expired-sessions.md))

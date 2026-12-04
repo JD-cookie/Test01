@@ -82,7 +82,14 @@ Installed apps stay on whatever version they were installed at until someone upd
 
 ## Database changes
 
-- The schema is changed by an ordered list of SQL migrations in `server/src/db.ts`. The database records how many have run in `PRAGMA user_version`. On startup, the server runs any missing migrations, each inside a transaction.
+- The schema is changed by an ordered list of SQL migrations, `MIGRATIONS` in `server/src/db.ts`. The database records how many have run in `PRAGMA user_version`. On startup, the server runs any missing migrations, each inside a transaction.
+- **Two processes starting at once** on the same database file (a dev server restarting while another is still up) can both find a migration missing. So `openDb`:
+  1. sets `PRAGMA busy_timeout = 5000` when the database opens, before the other pragmas, so a process that finds the write lock taken waits up to 5 seconds instead of failing at once;
+  2. starts each migration's transaction with `BEGIN IMMEDIATE`, which takes SQLite's write lock at the start, so the second process waits for the first;
+  3. reads `user_version` again inside that transaction, and skips the migration if the other process already applied it;
+  4. sets `PRAGMA busy_timeout = 0` after the migration loop, whether or not a migration ran. `node:sqlite` is synchronous, so a busy wait during a request would block the whole server: requests and the expired-session sweep fail at once on a busy database instead.
+  
+  This needs the file in WAL mode, which every database `openDb` creates is. Known gap: two processes creating a brand-new file at the same moment can still fail, at the WAL pragma. It covers SQLite only; running migrations once per deploy belongs to the staging and production database item in the backlog.
 - Never edit a migration that has shipped. Add a new one instead.
 - Keep schema and queries portable (plain types, no SQLite-only features), because staging and production will move to a different database. See the data store plan under [Environments](#environments).
 - Make migrations compatible with the app versions still in use: add columns and tables rather than renaming or dropping them while older code still depends on them.
@@ -373,3 +380,4 @@ A PR gets two reviews before the user merges it: our agents' review before it op
 - 0013: The runner reviews its PRs with our agents ([ticket](tickets/0013-agent-review-rounds.md))
 - 0014: The runner asks Qodo to review its PRs ([ticket](tickets/0014-agent-asks-qodo.md))
 - 0015: Start the runner on a timer ([ticket](tickets/0015-agent-timer.md))
+- 0004: Delete expired session rows ([ticket](tickets/0004-delete-expired-sessions.md))

@@ -20,6 +20,7 @@ import {
   type Limits,
   type RateLimitStore,
 } from './ratelimit.ts';
+import { runSweep, SWEEP_INTERVAL_MS } from './sessions.ts';
 
 export const SESSION_TTL_DAYS = 30;
 export const PASSWORD_MIN = 8;
@@ -167,7 +168,14 @@ export function buildApp(opts: AppOptions) {
     app.log.error({ err }, 'rate limit store failed; allowing the request'),
   );
   app.register(cors, { origin: true });
+
+  // Expired sessions are already rejected; this only deletes their rows. Once now, then hourly.
+  runSweep(db, app.log);
+  const sweepTimer = setInterval(() => runSweep(db, app.log), SWEEP_INTERVAL_MS);
+  sweepTimer.unref(); // the timer alone doesn't keep the process alive
+
   app.addHook('onClose', async () => {
+    clearInterval(sweepTimer);
     db.close();
     await limiter.close();
   });
