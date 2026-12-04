@@ -3467,11 +3467,33 @@ rm "$UNITS/jd-cookie-agent.timer"
 run_timer uninstall
 expect "the timer's file gone: uninstall removes the enable link" bash -c "[ '$rc' = 0 ] && [ ! -L '$UNITS/timers.target.wants/jd-cookie-agent.timer' ]"
 expect "the timer's file gone: uninstall stops the timer, without disable" bash -c "grep -qx -- '--user stop jd-cookie-agent.timer' '$T/calls/systemctl' && ! grep -q disable '$T/calls/systemctl' && [ ! -e '$T/sd/active-jd-cookie-agent.timer' ]"
-# A service file with no XDG lines names no other folders: install overwrites it.
+# The folders the service gets, not the lines' text: the same folders in unquoted lines pass, and
+# install writes its own lines again; with no lines, the service gets the defaults under HOME,
+# which aren't this shell's.
 run_timer install
+sed -i 's/^Environment="\(XDG_[A-Z_]*=[^"]*\)"$/Environment=\1/' "$UNITS/jd-cookie-agent.service"
+expect "unquoted lines: the edit made them" grep -qx "Environment=XDG_DATA_HOME=$XDG_DATA_HOME" "$UNITS/jd-cookie-agent.service"
+run_timer status
+expect "the same folders in unquoted lines: status goes on" bash -c "[ '$rc' = 0 ] && ! grep -q 'other folders' '$T/out'"
+run_timer install
+expect "the same folders in unquoted lines: install goes on, and writes its own lines" bash -c "[ '$rc' = 0 ] && grep -qxF 'Environment=\"XDG_DATA_HOME=$XDG_DATA_HOME\"' '$UNITS/jd-cookie-agent.service'"
 sed -i '/^Environment="XDG_/d' "$UNITS/jd-cookie-agent.service"
+before=$(snap)
 run_timer install
-expect "no XDG lines in the service: install goes on, and writes them" bash -c "[ '$rc' = 0 ] && grep -q '^Environment=\"XDG_DATA_HOME=' '$UNITS/jd-cookie-agent.service'"
+stopped "no XDG lines: the service gets the defaults: install"
+expect "no XDG lines: install names the default" grep -qF "XDG_CONFIG_HOME=$T/home/.config for the service" "$T/out"
+# An EnvironmentFile= could set them: the folders can't be told.
+rm -rf "$UNITS" "$BIN"
+mkdir -p "$UNITS"
+run_timer install
+echo "EnvironmentFile=$T/env" >>"$UNITS/jd-cookie-agent.service"
+before=$(snap)
+for c in install uninstall status; do
+  run_timer "$c"
+  stopped "an EnvironmentFile= line: $c"
+  expect "an EnvironmentFile= line: $c says so" grep -q "can't tell which folders the installed service uses" "$T/out"
+done
+rm -rf "$UNITS" "$BIN"
 
 # Nothing installed: uninstall exits 0 without disable.
 timer_setup

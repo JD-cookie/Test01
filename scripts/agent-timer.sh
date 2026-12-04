@@ -40,6 +40,7 @@ staging=$data/bin.new
 old=$data/bin.old
 state=$state_home/$UNIT
 units_dir=   # the folder the user manager reads units from: set by path_checks
+manager_env= # the user manager's environment (systemctl --user show-environment): set by path_checks
 commit=      # origin/main's commit: set by fetch_main
 
 AFTER_SWAP="The copy is updated, but the units may not be: fix the cause, then run install again"
@@ -91,7 +92,7 @@ folder_lines() {
 # ones the timer's runs take. With "plain", also that the copy's path can go in ExecStart=.
 # Prints ok: and FAIL: lines; sets units_dir.
 path_checks() {
-  local bad=0 n v mgr
+  local bad=0 n v
   for n in XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME; do
     v=${!n:-}
     if [ -n "$v" ] && [ "${v:0:1}" != / ]; then
@@ -115,10 +116,10 @@ path_checks() {
   if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
     echo "FAIL: XDG_RUNTIME_DIR isn't set: run this from a login session"; return 1
   fi
-  if ! mgr=$(systemctl --user show-environment 2>&1); then
-    echo "FAIL: couldn't read the user manager's environment (systemctl --user show-environment): $mgr"; return 1
+  if ! manager_env=$(systemctl --user show-environment 2>&1); then
+    echo "FAIL: couldn't read the user manager's environment (systemctl --user show-environment): $manager_env"; return 1
   fi
-  v=$(sed -n 's/^XDG_RUNTIME_DIR=//p' <<<"$mgr")
+  v=$(sed -n 's/^XDG_RUNTIME_DIR=//p' <<<"$manager_env")
   if [ "$v" = "$XDG_RUNTIME_DIR" ]; then
     echo "ok: XDG_RUNTIME_DIR is the user manager's: $v"
   else
@@ -126,7 +127,7 @@ path_checks() {
     bad=1
   fi
   # The manager's XDG_CONFIG_HOME, not the shell's: the manager is already running.
-  v=$(sed -n 's/^XDG_CONFIG_HOME=//p' <<<"$mgr")
+  v=$(sed -n 's/^XDG_CONFIG_HOME=//p' <<<"$manager_env")
   units_dir=${v:-$HOME/.config}/systemd/user
   return "$bad"
 }
@@ -162,21 +163,50 @@ other_checks() {
   return "$bad"
 }
 
-# same_folders: stops if the installed service was written with other XDG folders than this
-# shell's: status would read another copy and other logs, uninstall would remove another copy,
-# and install would leave the old one behind. It never takes a path from the unit file to use:
-# the agent can write that file.
+# service_folder <file> <name> <default>: the value the service gets for one of the XDG folders.
+# Its last Environment= line that sets it wins, quoted (Environment="NAME=value", as install
+# writes it) or not; without one, the user manager's value, or else the default. Returns 2 when it
+# can't tell: a line that sets several variables, or an EnvironmentFile=.
+service_folder() {
+  local f=$1 n=$2 v='' set=no line b=$'\001'
+  ! grep -qE '^[[:space:]]*EnvironmentFile=' "$f" || return 2
+  while IFS= read -r line; do
+    line=${line#*Environment=}
+    case $line in
+      \""$n"=*\") v=${line#\""$n"=}; v=${v%\"}; v=${v//\\\\/$b}; v=${v//\\\"/\"}; v=${v//$b/\\} ;;
+      "$n="*) v=${line#"$n="} ;;
+      *) return 2 ;;
+    esac
+    case $v in *[[:space:]\"]*) [ "${line:0:1}" = '"' ] || return 2 ;; esac
+    v=${v//%%/%}
+    set=yes
+  done < <(grep -E "^[[:space:]]*Environment=.*[\" ]?$n=" "$f" || true)
+  if [ "$set" = no ]; then
+    v=$(sed -n "s/^$n=//p" <<<"$manager_env")
+    v=${v:-$3}
+  fi
+  printf '%s\n' "$v"
+}
+
+# same_folders: stops if the installed service runs with other XDG folders than this shell's:
+# status would read another copy and other logs, uninstall would remove another copy, and install
+# would leave the old one behind. It never takes a path from the unit file to use: the agent can
+# write that file.
 same_folders() {
-  local f=$units_dir/$UNIT.service have want first
+  local f=$units_dir/$UNIT.service n mine got def
   [ -f "$f" ] || return 0
-  # Every Environment= line that sets one of the three, however it's quoted: systemd reads
-  # Environment=XDG_DATA_HOME=/x too, and a later line wins.
-  have=$(grep -E '^[[:space:]]*Environment=.*XDG_(CONFIG|DATA|STATE)_HOME=' "$f" || true)
-  want=$(folder_lines)
-  # A file with none names no other folders: install overwrites it, uninstall removes it.
-  [ -n "$have" ] && [ "$have" != "$want" ] || return 0
-  first=$(grep -vxF -f <(printf '%s\n' "$want") <<<"$have" | head -n 1 || true)
-  die "the timer was installed with other folders: ${first:-a line is missing in $f}: run this with the same XDG_CONFIG_HOME, XDG_DATA_HOME, and XDG_STATE_HOME, or uninstall with them first"
+  for n in XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME; do
+    case $n in
+      XDG_CONFIG_HOME) mine=$config_home; def=$HOME/.config ;;
+      XDG_DATA_HOME) mine=$data_home; def=$HOME/.local/share ;;
+      XDG_STATE_HOME) mine=$state_home; def=$HOME/.local/state ;;
+    esac
+    if ! got=$(service_folder "$f" "$n" "$def"); then
+      die "can't tell which folders the installed service uses ($f has an EnvironmentFile= line, or a line that sets several variables, which install never writes): remove that line, or the file, then run this again"
+    fi
+    [ "$got" = "$mine" ] ||
+      die "the timer was installed with other folders: $n=$got for the service, $mine here: run this with the same XDG_CONFIG_HOME, XDG_DATA_HOME, and XDG_STATE_HOME, or uninstall with them first"
+  done
 }
 
 # The locks, on their own file descriptors: 8, the timer's own, held by install and uninstall
