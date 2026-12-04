@@ -3348,8 +3348,7 @@ EOF
 #!/usr/bin/env bash
 echo "Linger=$(cat "$STUB_T/sd/linger" 2>/dev/null || echo yes)"
 EOF
-  printf '#!/bin/sh\nexit 0\n' >"$T/bin/systemd-analyze"
-  chmod +x "$T/bin/systemctl" "$T/bin/loginctl" "$T/bin/systemd-analyze"
+  chmod +x "$T/bin/systemctl" "$T/bin/loginctl"
 }
 
 # timer_setup [backlog status]: setup, the stubs, and the user's checkout on main.
@@ -3425,6 +3424,7 @@ expect "the service: ExecStart is the copy's runner" grep -qxF "ExecStart=$BIN/s
 for v in XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME; do
   expect "the service: $v" grep -qxF "Environment=\"$v=${!v}\"" "$UNITS/jd-cookie-agent.service"
 done
+expect "the service: GH_CONFIG_DIR, the shell's" grep -qxF "Environment=\"GH_CONFIG_DIR=$GH_CONFIG_DIR\"" "$UNITS/jd-cookie-agent.service"
 expect "the service: PATH, with % written %%" grep -qxF "Environment=\"PATH=$T/bin:$T/pct%%dir:$ORIG_PATH\"" "$UNITS/jd-cookie-agent.service"
 expect "the service: no placeholder left" bash -c "! grep -q '{{' '$UNITS/jd-cookie-agent.service' '$UNITS/jd-cookie-agent.timer'"
 for l in OnBootSec=5min OnUnitInactiveSec=15min WantedBy=timers.target; do
@@ -3453,6 +3453,19 @@ expect "a second uninstall: exit 0, no disable" bash -c "[ '$rc' = 0 ] && ! grep
 mkdir -p "$BIN/scripts"
 run_timer uninstall
 expect "uninstall with only bin/ left: exit 0, bin/ removed" bash -c "[ '$rc' = 0 ] && [ ! -e '$BIN' ]"
+# The timer's file removed by hand while enabled: uninstall skips disable, and still removes the
+# link enable made.
+run_timer install
+mkdir -p "$UNITS/timers.target.wants"
+ln -s "$UNITS/jd-cookie-agent.timer" "$UNITS/timers.target.wants/jd-cookie-agent.timer"
+rm "$UNITS/jd-cookie-agent.timer"
+run_timer uninstall
+expect "the timer's file gone: uninstall removes the enable link" bash -c "[ '$rc' = 0 ] && [ ! -L '$UNITS/timers.target.wants/jd-cookie-agent.timer' ]"
+# A service file with no XDG lines names no other folders: install overwrites it.
+run_timer install
+sed -i '/^Environment="XDG_/d' "$UNITS/jd-cookie-agent.service"
+run_timer install
+expect "no XDG lines in the service: install goes on, and writes them" bash -c "[ '$rc' = 0 ] && grep -q '^Environment=\"XDG_DATA_HOME=' '$UNITS/jd-cookie-agent.service'"
 
 # Nothing installed: uninstall exits 0 without disable.
 timer_setup
@@ -3530,7 +3543,7 @@ expect "a run holds the lock: install says so" grep -q 'A run is going: run inst
 expect "a run holds the lock: install didn't fetch" [ "$(git -C "$T/user" rev-parse origin/main)" = "$fetched" ]
 run_timer uninstall
 stopped "a run holds the lock: uninstall"
-expect "a run holds the lock: uninstall says so" grep -q 'A run is going: run uninstall again when it ends' "$T/out"
+expect "a run holds the lock: uninstall says so" grep -q 'A run is going: the timer is stopped, but its units and the copy are left: run uninstall again when the run ends' "$T/out"
 release
 
 # The timer's own lock held: install and uninstall stop.
@@ -3660,6 +3673,21 @@ echo "/usr/lib/systemd/user/service.d/10-timeout-abort.conf" >"$T/sd/dropins-jd-
 run_timer status
 expect "a drop-in for every service: the units match" grep -qx 'the units match' "$T/out"
 expect "a drop-in for every service: printed" grep -q 'not counted.*10-timeout-abort.conf' "$T/out"
+rm -f "$T/sd/dropins-jd-cookie-agent.service"
+# commit.txt is the agent's to write: one that isn't a commit id never reaches git (an option
+# would make git archive write the file it names).
+echo keep >"$T/victim"
+printf -- '--output=%s\n' "$T/victim" >"$BIN/commit.txt"
+run_timer status
+expect "commit.txt holding an option: status says it can't check" grep -qx "bin/commit.txt doesn't hold a commit id: the copy and the units can't be checked: run install" "$T/out"
+expect "commit.txt holding an option: the file it names is untouched" [ "$(cat "$T/victim")" = keep ]
+run_timer install
+# The last run's log is the newest that did something, not one of a run that exited on the lock.
+mkdir -p "$XDG_STATE_HOME/jd-cookie-agent/logs"
+echo "12:00:00 REAL-RUN-LOG" >"$XDG_STATE_HOME/jd-cookie-agent/logs/2099-01-01T12-00-00Z-1.log"
+echo "12:05:00 another run holds the lock: exiting" >"$XDG_STATE_HOME/jd-cookie-agent/logs/2099-01-01T12-05-00Z-2.log"
+run_timer status
+expect "status: the last run's log skips a run that exited on the lock" bash -c "grep -q 'REAL-RUN-LOG' '$T/out' && grep -q 'last run.s log: .*2099-01-01T12-00-00Z-1.log' '$T/out'"
 result 22 "the timer: the copy and the units are origin/main's, and status says when they aren't"
 
 # ---- 23. Old run folders and logs ----------------------------------------------------------
@@ -3675,7 +3703,9 @@ old_files() {
     mkdir -p "$s/runs/$(aged 31 "$n")" "$s/runs/$(aged 29 "$n")"
     touch "$s/runs/$(aged 31 "$n")/run.md" "$s/logs/$(aged 31 "$n").log" "$s/logs/$(aged 29 "$n").log"
   done
-  mkdir -p "$s/runs/$(aged 31 3)" "$s/runs/$(aged 31 4)/abandoned-r1"
+  mkdir -p "$s/runs/$(aged 31 3)" "$s/runs/$(aged 31 4)/abandoned-r1" "$s/runs/$(aged 31 1)/agent-files/ro"
+  touch "$s/runs/$(aged 31 1)/agent-files/ro/f"
+  chmod 555 "$s/runs/$(aged 31 1)/agent-files/ro"
   echo none >"$s/runs/$(aged 31 3)/base.txt"
   echo none >"$s/runs/$(aged 31 4)/abandoned-r1/base.txt"
 }
@@ -3701,6 +3731,7 @@ release
 s=$XDG_STATE_HOME/jd-cookie-agent
 expect "a run that exits on the lock: exit 0, says so" bash -c "[ '$rc' = 0 ] && grep -q 'another run holds the lock' '$T/out'"
 expect "a run that exits on the lock keeps the old run folders" [ -d "$s/runs/$(aged 31 1)" ]
+chmod -R u+w "$s/runs"
 expect "a run that exits on the lock keeps the old logs" [ -e "$s/logs/$(aged 31 1).log" ]
 result 23 "old run folders and logs: kept 30 days, and saved work always"
 

@@ -21,7 +21,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY G
 
 UNIT=jd-cookie-agent
 # The placeholders the templates may use, {{NAME}}.
-PLACEHOLDERS='BIN PATH XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME'
+PLACEHOLDERS='BIN PATH XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME GH_CONFIG_DIR'
 
 self_dir=$(cd "$(dirname "$0")" && pwd)
 checkout=$(cd "$self_dir/.." && pwd)
@@ -31,6 +31,9 @@ checkout=$(cd "$self_dir/.." && pwd)
 config_home=${XDG_CONFIG_HOME:-$HOME/.config}
 data_home=${XDG_DATA_HOME:-$HOME/.local/share}
 state_home=${XDG_STATE_HOME:-$HOME/.local/state}
+# gh's folder, which the runner hides from the agent: the service gets the shell's, as a run by
+# hand would use it.
+gh_config=${GH_CONFIG_DIR:-$config_home/gh}
 data=$data_home/$UNIT
 bin=$data/bin
 staging=$data/bin.new
@@ -57,6 +60,7 @@ esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g'; }
 render() {
   R_BIN=$bin R_PATH=$(esc "$PATH") R_XDG_CONFIG_HOME=$(esc "$config_home") \
     R_XDG_DATA_HOME=$(esc "$data_home") R_XDG_STATE_HOME=$(esc "$state_home") \
+    R_GH_CONFIG_DIR=$(esc "$gh_config") \
     awk -v known="$PLACEHOLDERS" '
       BEGIN { n = split(known, k, " "); for (i = 1; i <= n; i++) ok[k[i]] = 1 }
       {
@@ -94,8 +98,8 @@ path_checks() {
       echo "FAIL: $n must be an absolute path: $v"; bad=1
     fi
   done
-  for v in "$PATH" "$config_home" "$data_home" "$state_home"; do
-    case $v in *$'\n'*) echo "FAIL: PATH or an XDG folder has a line break, which a unit can't hold"; bad=1; break ;; esac
+  for v in "$PATH" "$config_home" "$data_home" "$state_home" "$gh_config"; do
+    case $v in *$'\n'*) echo "FAIL: PATH, an XDG folder, or GH_CONFIG_DIR has a line break, which a unit can't hold"; bad=1; break ;; esac
   done
   if [ "$1" = plain ]; then
     # ExecStart= splits on spaces and expands % and $, by other rules than Environment=.
@@ -138,7 +142,7 @@ pre() {
 # other_checks: the rest of what install needs, besides the copy's own check.
 other_checks() {
   local bad=0 c up who
-  for c in systemd-analyze git tar flock; do
+  for c in git tar flock; do
     if command -v "$c" >/dev/null; then echo "ok: $c is on PATH"; else echo "FAIL: $c isn't on PATH"; bad=1; fi
   done
   if [ -n "$units_dir" ]; then
@@ -167,9 +171,10 @@ same_folders() {
   [ -f "$f" ] || return 0
   have=$(grep '^Environment="XDG_' "$f" || true)
   want=$(folder_lines)
-  [ "$have" != "$want" ] || return 0
+  # A file with no XDG lines names no other folders: install overwrites it, uninstall removes it.
+  [ -n "$have" ] && [ "$have" != "$want" ] || return 0
   first=$(grep -vxF -f <(printf '%s\n' "$want") <<<"$have" | head -n 1 || true)
-  die "the timer was installed with other folders: ${first:-no XDG lines in $f}: run this with the same XDG_CONFIG_HOME, XDG_DATA_HOME, and XDG_STATE_HOME, or uninstall with them first"
+  die "the timer was installed with other folders: ${first:-a line is missing in $f}: run this with the same XDG_CONFIG_HOME, XDG_DATA_HOME, and XDG_STATE_HOME, or uninstall with them first"
 }
 
 # The locks, on their own file descriptors: 8, the timer's own, held by install and uninstall
@@ -292,15 +297,16 @@ cmd_uninstall() {
   if [ -f "$units_dir/$UNIT.timer" ]; then
     systemctl --user disable --now "$UNIT.timer" || die "systemctl --user disable --now $UNIT.timer failed (see above)"
   fi
-  lock_runner "A run is going: run uninstall again when it ends"
-  rm -f "$units_dir/$UNIT.service" "$units_dir/$UNIT.timer"
+  lock_runner "A run is going: the timer is stopped, but its units and the copy are left: run uninstall again when the run ends"
+  # The link enable made, also when the timer's file was removed by hand and disable was skipped.
+  rm -f "$units_dir/$UNIT.service" "$units_dir/$UNIT.timer" "$units_dir/timers.target.wants/$UNIT.timer"
   rm -rf "$bin" "$staging" "$old"
   systemctl --user daemon-reload || die "systemctl --user daemon-reload failed"
   say "uninstalled: the timer is stopped, and its units and the copy are removed. The runner's clone, logs, and run folders are left."
 }
 
 cmd_status() {
-  local rc log last t s u p same own=() other=() paths
+  local rc log last t s u p f same own=() other=() paths
   pre any
   same_folders
 
@@ -318,6 +324,12 @@ cmd_status() {
   say "== The copy"
   if [ -f "$bin/commit.txt" ]; then
     commit=$(cat "$bin/commit.txt")
+  fi
+  if [ -f "$bin/commit.txt" ] && ! [[ $commit =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+    # The agent can write bin/: a value that isn't a commit id never reaches git, where one that
+    # starts with - would be an option.
+    say "bin/commit.txt doesn't hold a commit id: the copy and the units can't be checked: run install"
+  elif [ -f "$bin/commit.txt" ]; then
     say "installed from $commit"
     if log=$(git -C "$checkout" log --oneline "$commit..refs/remotes/origin/main" -- scripts .agents 2>/dev/null); then
       if [ -n "$log" ]; then
@@ -377,7 +389,12 @@ cmd_status() {
     say "the timer isn't loaded, enabled, and active: run install"
   fi
 
-  last=$(find "$state/logs" -maxdepth 1 -name '*.log' -printf '%f\n' 2>/dev/null | sort | tail -n 1 || true)
+  # The newest log of a run that did something: a run that exits on the lock (one started while
+  # another runs) writes only that line.
+  last=
+  while IFS= read -r f; do
+    if grep -qv 'another run holds the lock: exiting' "$state/logs/$f"; then last=$f; break; fi
+  done < <(find "$state/logs" -maxdepth 1 -name '*.log' -printf '%f\n' 2>/dev/null | sort -r)
   if [ -n "$last" ]; then
     say "== The last run's log: $state/logs/$last (its last 40 lines)"
     tail -n 40 "$state/logs/$last"

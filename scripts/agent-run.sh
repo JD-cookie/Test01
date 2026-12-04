@@ -2083,9 +2083,12 @@ clean_old() {
     [[ ${BASH_REMATCH[0]} < "$cutoff" ]] || continue
     if [ -d "$f" ]; then
       [ -z "$(find "$f" -name base.txt -print -quit)" ] || continue
-      rm -rf "$f"
+      # A tool may leave a read-only folder. One that still can't be removed is logged, and the
+      # run goes on: it must never stop every later run.
+      chmod -R u+w "$f" 2>/dev/null || true
+      rm -rf "$f" || { log "couldn't remove $f"; continue; }
     else
-      rm -f "$f"
+      rm -f "$f" || { log "couldn't remove $f"; continue; }
     fi
     gone=$((gone + 1))
   done

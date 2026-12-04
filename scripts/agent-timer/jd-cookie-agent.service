@@ -16,3 +16,5 @@ Environment="PATH={{PATH}}"
 Environment="XDG_CONFIG_HOME={{XDG_CONFIG_HOME}}"
 Environment="XDG_DATA_HOME={{XDG_DATA_HOME}}"
 Environment="XDG_STATE_HOME={{XDG_STATE_HOME}}"
+# The folder the runner hides from the agent: gh's, as in the shell install ran from.
+Environment="GH_CONFIG_DIR={{GH_CONFIG_DIR}}"
