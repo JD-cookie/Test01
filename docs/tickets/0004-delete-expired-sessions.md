@@ -192,4 +192,14 @@ Built 2026-12-04 on the branch `0004-delete-expired-sessions` by the runner's ag
   - `migrate()` ignores a `user_version` newer than the code knows. This is how the runner already behaved, and it's outside this ticket.
 - Dropped: 1. The startup-busy test was said to miss a `busy_timeout` reset that had been removed. Check 8's test reads `{ timeout: 0 }` after both opens, so that removal fails it.
 
+**Agent review round 2** (PR #39, head 8c86093; codex gpt-6.1-sol and claude finished, the three opencode reviewers failed with exit 1). Codex found nothing. Claude made 6 findings:
+- Kept: 3, fixed.
+  - If a migration's `ROLLBACK`, or `openDb`'s `close` after a failure, threw too, its error replaced the original one. Both now run in their own `try`, so the original error is the one thrown.
+  - The ticket's row in `docs/tickets/README.md` had no PR number. It's #39 now.
+  - `STATUS.md`'s "Last updated" date was still 2026-11-30.
+- Answered: 3.
+  - A migration that holds the lock for more than 5 seconds makes a second process starting on the same file fail. The design chose 5 seconds (see "Data model"); migration 2 is one index on a development table, and a process that fails this way fails at startup with `database is locked`, and starts on the next try.
+  - A sweep holds the write lock, so another process writing at that moment fails at once. The same answer as in round 1.
+  - `BEGIN IMMEDIATE` and `PRAGMA busy_timeout` are SQLite-only. The same answer as in round 1.
+
 **Reviews, Qodo, and the real run of 0015's check 4:** recorded here by the user or a session once the runner comments `Ready for review by the user.`, as 0015's "Tasks for the user" says.

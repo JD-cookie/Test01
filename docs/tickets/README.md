@@ -14,4 +14,4 @@ The history of the system: one doc per built ticket, moved here from `docs/backl
 | 0013 | [The runner reviews its PRs with our agents](0013-agent-review-rounds.md) | #33 | [0007-agent-runner.md](../features/0007-agent-runner.md), [0010-agent-pr-reviews.md](../features/0010-agent-pr-reviews.md), [docs/devops.md](../devops.md), [docs/README.md](../README.md) |
 | 0014 | [The runner asks Qodo to review its PRs](0014-agent-asks-qodo.md) | #36 | [0007-agent-runner.md](../features/0007-agent-runner.md), [docs/devops.md](../devops.md), [docs/README.md](../README.md) |
 | 0015 | [Start the runner on a timer](0015-agent-timer.md) | #38 | [0007-agent-runner.md](../features/0007-agent-runner.md), [docs/devops.md](../devops.md), [docs/README.md](../README.md) |
-| 0004 | [Delete expired session rows](0004-delete-expired-sessions.md) | | [0001-accounts.md](../features/0001-accounts.md), [docs/devops.md](../devops.md) |
+| 0004 | [Delete expired session rows](0004-delete-expired-sessions.md) | #39 | [0001-accounts.md](../features/0001-accounts.md), [docs/devops.md](../devops.md) |
