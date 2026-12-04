@@ -181,4 +181,15 @@ Built 2026-12-04 on the branch `0004-delete-expired-sessions` by the runner's ag
 9. Pass: "two processes migrating the same database at once both succeed" (about 300 ms).
 10. `npm run check` passes in the agent's clone; the runner runs it again in its sandbox, and CI on the PR. 0001 no longer lists the gap, and `docs/devops.md`'s "Database changes" has the lock, the recheck, and the busy timeout.
 
+**Agent review round 1** (PR #39, head f1b3d8f; codex gpt-6.1-sol and claude finished, the three opencode reviewers failed with exit 1). Codex found nothing. Claude made 8 findings:
+- Kept: 1. `STATUS.md`'s "Next" line still listed the timer and 0004 as future work. Fixed.
+- Answered: 6.
+  - A sweep holds the write lock, so another process writing at that moment fails at once. The server supports one instance per database (`docs/devops.md`, "Environments"). Two processes overlap only while starting, which the migration lock covers, and a busy database already failed at once before this change. The sweep is one indexed `DELETE`.
+  - `buildApp` leaks the database (and now the timer) if Fastify throws after `openDb`. This was already true of the database. The timer starts after everything that can throw synchronously, and `close` clears it.
+  - Tests close extra connections at the end of the body, not in `t.after`. That only matters when a test has already failed.
+  - `PRAGMA busy_timeout` and `BEGIN IMMEDIATE` are SQLite-only. The ticket asks for them in the SQLite migration runner (see "Data model"), which `openDb`'s WAL pragma already was. Rule 2's portability is about the schema and the queries, and the `DELETE` is plain SQL.
+  - Instances with skewed clocks could delete a row early. Only one instance runs per database for now, and each instance's own `expires_at > now` check already depends on its clock in the same way.
+  - `migrate()` ignores a `user_version` newer than the code knows. This is how the runner already behaved, and it's outside this ticket.
+- Dropped: 1. The startup-busy test was said to miss a `busy_timeout` reset that had been removed. Check 8's test reads `{ timeout: 0 }` after both opens, so that removal fails it.
+
 **Reviews, Qodo, and the real run of 0015's check 4:** recorded here by the user or a session once the runner comments `Ready for review by the user.`, as 0015's "Tasks for the user" says.
