@@ -169,9 +169,11 @@ other_checks() {
 same_folders() {
   local f=$units_dir/$UNIT.service have want first
   [ -f "$f" ] || return 0
-  have=$(grep '^Environment="XDG_' "$f" || true)
+  # Every Environment= line that sets one of the three, however it's quoted: systemd reads
+  # Environment=XDG_DATA_HOME=/x too, and a later line wins.
+  have=$(grep -E '^[[:space:]]*Environment=.*XDG_(CONFIG|DATA|STATE)_HOME=' "$f" || true)
   want=$(folder_lines)
-  # A file with no XDG lines names no other folders: install overwrites it, uninstall removes it.
+  # A file with none names no other folders: install overwrites it, uninstall removes it.
   [ -n "$have" ] && [ "$have" != "$want" ] || return 0
   first=$(grep -vxF -f <(printf '%s\n' "$want") <<<"$have" | head -n 1 || true)
   die "the timer was installed with other folders: ${first:-a line is missing in $f}: run this with the same XDG_CONFIG_HOME, XDG_DATA_HOME, and XDG_STATE_HOME, or uninstall with them first"
@@ -237,6 +239,11 @@ cmd_check() {
     mkdir -p "$work/copy"
     if extract "$commit" "$work/copy"; then
       copy_check "$work/copy" || bad=1
+      if render_units "$work/copy" "$work/units"; then
+        echo "ok: origin/main's unit templates render"
+      else
+        echo "FAIL: couldn't render origin/main's unit templates (above): run this from an up-to-date checkout"; bad=1
+      fi
     else
       echo "FAIL: couldn't extract scripts/ and .agents/ from $commit"; bad=1
     fi
@@ -292,10 +299,13 @@ cmd_uninstall() {
   pre any
   lock_timer
   same_folders
-  # disable on a unit that doesn't exist exits 1. A timer still loaded without its file stops at
-  # the daemon-reload below.
+  # disable on a unit that doesn't exist exits 1. Without the file, stop instead, which exits 0
+  # for a unit that isn't loaded: a timer still loaded without its file stops now, not only at the
+  # daemon-reload below.
   if [ -f "$units_dir/$UNIT.timer" ]; then
     systemctl --user disable --now "$UNIT.timer" || die "systemctl --user disable --now $UNIT.timer failed (see above)"
+  else
+    systemctl --user stop "$UNIT.timer" || die "systemctl --user stop $UNIT.timer failed (see above)"
   fi
   lock_runner "A run is going: the timer is stopped, but its units and the copy are left: run uninstall again when the run ends"
   # The link enable made, also when the timer's file was removed by hand and disable was skipped.
@@ -306,7 +316,7 @@ cmd_uninstall() {
 }
 
 cmd_status() {
-  local rc log last t s u p f same own=() other=() paths
+  local rc log last t s u p f same own=() other=() shadow=() paths
   pre any
   same_folders
 
@@ -359,11 +369,20 @@ cmd_status() {
       for u in timer service; do
         paths=$(systemctl --user show -p DropInPaths --value "$UNIT.$u" 2>/dev/null || true)
         for p in $paths; do
-          case $p in */"$UNIT".*) own+=("$p") ;; *) other+=("$p") ;; esac
+          # Only service.d/ and timer.d/ apply to every unit of a kind. Any other drop-in folder
+          # names our units, or a prefix of their name (jd-cookie-.service.d/).
+          case ${p%/*} in */service.d | */timer.d) other+=("$p") ;; *) own+=("$p") ;; esac
         done
+        # The file systemd loaded: one of the same name in a folder it reads first (such as
+        # user.control/) hides the installed one. Empty when the unit isn't loaded, which the
+        # timer's state below shows.
+        p=$(systemctl --user show -p FragmentPath --value "$UNIT.$u" 2>/dev/null || true)
+        [ -z "$p" ] || [ "$p" = "$units_dir/$UNIT.$u" ] || shadow+=("$p")
       done
       [ "${#other[@]}" -eq 0 ] || say "drop-ins for every unit of a kind (not counted): ${other[*]}"
-      if [ "${#own[@]}" -gt 0 ]; then
+      if [ "${#shadow[@]}" -gt 0 ]; then
+        say "the units differ: systemd loads ${shadow[*]} instead of the installed files; remove them, then run install"
+      elif [ "${#own[@]}" -gt 0 ]; then
         say "the units differ: drop-ins change them: ${own[*]}; remove them, then run install"
       elif [ "$same" = yes ]; then
         say "the units match"

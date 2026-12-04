@@ -3310,6 +3310,7 @@ prop() { # prop <unit> <key>
     Result) echo success ;;
     ExecMainStatus) echo 0 ;;
     DropInPaths) cat "$SD/dropins-$1" 2>/dev/null || echo ;;
+    FragmentPath) if [ -f "$SD/fragment-$1" ]; then cat "$SD/fragment-$1"; elif [ -f "$l" ]; then echo "$f"; else echo; fi ;;
     UnitPath) cat "$SD/unitpath" 2>/dev/null || echo "$units /etc/systemd/user /usr/lib/systemd/user" ;;
   esac
 }
@@ -3330,6 +3331,9 @@ case $verb in
     u=${*: -1}
     [ -f "$SD/loaded/$u" ] || { echo "Failed to disable unit: Unit $u does not exist" >&2; exit 1; }
     rm -f "$SD/enabled-$u" "$SD/active-$u" ;;
+  stop)
+    # As systemd's: exits 0 for a unit that isn't loaded.
+    rm -f "$SD/active-${*: -1}" ;;
   show)
     value=no keys=() unit=
     while [ $# -gt 0 ]; do
@@ -3453,14 +3457,16 @@ expect "a second uninstall: exit 0, no disable" bash -c "[ '$rc' = 0 ] && ! grep
 mkdir -p "$BIN/scripts"
 run_timer uninstall
 expect "uninstall with only bin/ left: exit 0, bin/ removed" bash -c "[ '$rc' = 0 ] && [ ! -e '$BIN' ]"
-# The timer's file removed by hand while enabled: uninstall skips disable, and still removes the
-# link enable made.
+# The timer's file removed by hand while enabled and active: uninstall skips disable, stops the
+# timer instead, and still removes the link enable made.
 run_timer install
 mkdir -p "$UNITS/timers.target.wants"
 ln -s "$UNITS/jd-cookie-agent.timer" "$UNITS/timers.target.wants/jd-cookie-agent.timer"
 rm "$UNITS/jd-cookie-agent.timer"
+: >"$T/calls/systemctl"
 run_timer uninstall
 expect "the timer's file gone: uninstall removes the enable link" bash -c "[ '$rc' = 0 ] && [ ! -L '$UNITS/timers.target.wants/jd-cookie-agent.timer' ]"
+expect "the timer's file gone: uninstall stops the timer, without disable" bash -c "grep -qx -- '--user stop jd-cookie-agent.timer' '$T/calls/systemctl' && ! grep -q disable '$T/calls/systemctl' && [ ! -e '$T/sd/active-jd-cookie-agent.timer' ]"
 # A service file with no XDG lines names no other folders: install overwrites it.
 run_timer install
 sed -i '/^Environment="XDG_/d' "$UNITS/jd-cookie-agent.service"
@@ -3528,6 +3534,26 @@ for c in install uninstall status; do
   stopped "installed with other folders: $c"
   expect "installed with other folders: $c says so" grep -q 'the timer was installed with other folders' "$T/out"
 done
+
+# The same, with the other folder set by an unquoted line, which systemd reads too.
+sed -i '/^Environment="XDG_/d' "$UNITS/jd-cookie-agent.service"
+echo "Environment=XDG_DATA_HOME=$T/other" >>"$UNITS/jd-cookie-agent.service"
+before=$(snap)
+for c in uninstall status; do
+  run_timer "$c"
+  stopped "installed with other folders, unquoted: $c"
+  expect "installed with other folders, unquoted: $c says so" grep -q 'the timer was installed with other folders' "$T/out"
+done
+
+# main's template has a placeholder this script doesn't know: check fails too, not only install.
+timer_setup
+commit_main scripts/agent-timer/jd-cookie-agent.timer 'Description={{NOPE}}'
+before=$(snap)
+run_timer check
+stopped "a template with an unknown placeholder: check"
+expect "a template with an unknown placeholder: check says so" bash -c "grep -q 'unknown placeholder {{NOPE}}' '$T/out' && grep -q \"FAIL: couldn't render origin/main's unit templates\" '$T/out'"
+run_timer install
+stopped "a template with an unknown placeholder: install"
 
 # The runner's lock held: install and uninstall stop before anything else, install before its
 # fetch.
@@ -3673,7 +3699,15 @@ echo "/usr/lib/systemd/user/service.d/10-timeout-abort.conf" >"$T/sd/dropins-jd-
 run_timer status
 expect "a drop-in for every service: the units match" grep -qx 'the units match' "$T/out"
 expect "a drop-in for every service: printed" grep -q 'not counted.*10-timeout-abort.conf' "$T/out"
+echo "$UNITS/jd-cookie-.service.d/x.conf" >"$T/sd/dropins-jd-cookie-agent.service"
+run_timer status
+expect "a drop-in for a prefix of the name (jd-cookie-.service.d/): the units differ" grep -q '^the units differ: drop-ins change them: .*jd-cookie-.service.d/x.conf' "$T/out"
 rm -f "$T/sd/dropins-jd-cookie-agent.service"
+# A unit of the same name in a folder systemd reads first hides the installed one.
+echo "$T/home/.config/systemd/user.control/jd-cookie-agent.service" >"$T/sd/fragment-jd-cookie-agent.service"
+run_timer status
+expect "a unit that hides the installed one: the units differ" grep -q '^the units differ: systemd loads .*user.control/jd-cookie-agent.service instead of the installed files' "$T/out"
+rm -f "$T/sd/fragment-jd-cookie-agent.service"
 # commit.txt is the agent's to write: one that isn't a commit id never reaches git (an option
 # would make git archive write the file it names).
 echo keep >"$T/victim"
