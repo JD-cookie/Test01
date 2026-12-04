@@ -44,7 +44,12 @@ export function openDb(path: string): Db {
     // From here on, a busy database fails at once, as it did before migrations waited.
     db.exec('PRAGMA busy_timeout = 0');
   } catch (err) {
-    db.close();
+    // Report the original error, even if closing fails too.
+    try {
+      db.close();
+    } catch {
+      // the original error is the one that matters
+    }
     throw err;
   }
   return db;
@@ -69,7 +74,12 @@ function migrate(db: Db): void {
       }
       db.exec('COMMIT');
     } catch (err) {
-      if (db.isTransaction) db.exec('ROLLBACK');
+      // Report the migration's error, even if the rollback fails too.
+      try {
+        if (db.isTransaction) db.exec('ROLLBACK');
+      } catch {
+        // the migration's error is the one that matters
+      }
       throw err;
     }
   }
