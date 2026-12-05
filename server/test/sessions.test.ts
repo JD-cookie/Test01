@@ -299,11 +299,14 @@ test('two processes migrating the same database at once both succeed', async (t)
     import { writeSync } from 'node:fs';
     const { openDb } = await import(${JSON.stringify(dbModule)});
     writeSync(1, 'start\\n');
+    // Wait for the parent's go, so a slow start can't use up the 5 s lock wait.
+    await new Promise((resolve) => process.stdin.once('data', resolve));
+    process.stdin.destroy();
     openDb(${JSON.stringify(path)}).close();
   `;
   const children = [0, 1].map(() => {
     const proc = spawn(process.execPath, ['--input-type=module', '-e', child], {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stdout = '';
     let stderr = '';
@@ -329,6 +332,8 @@ test('two processes migrating the same database at once both succeed', async (t)
     clearTimeout(timer);
   }
 
+  // Both children have started: let them open the database, which waits on the lock.
+  children.forEach((c) => c.proc.stdin.end('go\n'));
   await new Promise((resolve) => setTimeout(resolve, 200));
   lock.exec('COMMIT');
   committed = true;
