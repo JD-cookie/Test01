@@ -57,3 +57,8 @@ A reviewer that didn't finish gets its status and no counts (leave them empty).
 | 2026-12-04 | 39 | 8c86093 | opencode-glm-5.3 | ollama-cloud/glm-5.3 | failed (exit 1) | - | - | - | - |
 | 2026-12-04 | 39 | 8c86093 | opencode-kimi-k3.1-pro | ollama-cloud/kimi-k3.1-pro | failed (exit 1) | - | - | - | - |
 | 2026-12-04 | 39 | 8c86093 | opencode-deepseek-v4-pro | ollama-cloud/deepseek-v4-pro | failed (exit 1) | - | - | - | - |
+| 2026-12-04 | 39 | ec9f903 | codex | gpt-6.2-sol | finished | 1 | 0 | 0 | 1 |
+| 2026-12-04 | 39 | ec9f903 | claude | default | finished | 0 | 8 | 0 | 0 |
+| 2026-12-04 | 39 | ec9f903 | opencode-glm-5.3 | ollama-cloud/glm-5.3 | failed (exit 1) | - | - | - | - |
+| 2026-12-04 | 39 | ec9f903 | opencode-kimi-k3.1-pro | ollama-cloud/kimi-k3.1-pro | failed (exit 1) | - | - | - | - |
+| 2026-12-04 | 39 | ec9f903 | opencode-deepseek-v4-pro | ollama-cloud/deepseek-v4-pro | failed (exit 1) | - | - | - | - |

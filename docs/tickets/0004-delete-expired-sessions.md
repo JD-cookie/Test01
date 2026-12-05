@@ -202,4 +202,14 @@ Built 2026-12-04 on the branch `0004-delete-expired-sessions` by the runner's ag
   - A sweep holds the write lock, so another process writing at that moment fails at once. The same answer as in round 1.
   - `BEGIN IMMEDIATE` and `PRAGMA busy_timeout` are SQLite-only. The same answer as in round 1.
 
+**Agent review round 3** (PR #39, head ec9f903; codex gpt-6.2-sol and claude finished, the three opencode reviewers failed with exit 1). Codex made 1 finding, claude made 8:
+- Kept: 1 (codex), fixed. In check 9's test, the first child to start began its 5-second lock wait while the second was still starting, so a slow machine could fail the test with `database is locked`. Each child now writes `start` and waits for the parent's `go` on its stdin before it calls `openDb`; the parent sends it once both have started, then holds the lock 200 ms more.
+- Answered: 8 (claude).
+  - Check 9's test could pass without the children ever waiting on the lock. Between the `go` and `BEGIN IMMEDIATE` a child only opens the file and sets two pragmas, far under the 200 ms; and that gap could only make the test pass without the race, not fail falsely.
+  - The hourly-sweep test expects exactly one `setInterval` and one `clearInterval` call. That holds for the pinned Fastify; an upgrade that adds a timer fails the test visibly, and it can be loosened then.
+  - A sweep holds the write lock, so another process writing at that moment fails at once. The same answer as in rounds 1 and 2.
+  - A migration over 5 seconds makes a second process fail at startup. The same answer as in round 2.
+  - `BEGIN IMMEDIATE` and `PRAGMA busy_timeout` are SQLite-only. The same answer as in round 1.
+  - `migrate()` ignores a `user_version` newer than the code; `buildApp` leaks the database if it throws after `openDb`; tests close connections at the end of the body, not in `t.after`. The same answers as in round 1.
+
 **Reviews, Qodo, and the real run of 0015's check 4:** recorded here by the user or a session once the runner comments `Ready for review by the user.`, as 0015's "Tasks for the user" says.
